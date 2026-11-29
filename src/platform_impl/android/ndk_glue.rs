@@ -7,9 +7,9 @@ use crossbeam_channel::Sender;
 pub use jni::{
   self,
   errors::Result as JniResult,
-  objects::{GlobalRef, JClass, JMap, JObject, JString},
+  objects::{Global, JClass, JMap, JObject, JString},
   sys::jobject,
-  JNIEnv,
+  Env, EnvUnowned,
 };
 use log::Level;
 pub use ndk;
@@ -144,7 +144,7 @@ pub fn android_log(level: Level, tag: &CStr, msg: &CStr) {
 }
 
 fn find_class<'a>(
-  env: &mut JNIEnv<'a>,
+  env: &mut Env<'a>,
   activity: &JObject<'_>,
   name: String,
 ) -> Result<JClass<'a>, super::JniCallError> {
@@ -157,7 +157,21 @@ fn find_class<'a>(
     &[(&class_name).into()],
     l
   )?;
-  Ok(my_class.into())
+  Ok(env.cast_local::<JClass>(my_class)?)
+}
+
+fn jstring_to_string(env: &mut Env<'_>, string: JObject<'_>) -> JniResult<String> {
+  env.cast_local::<JString>(string)?.try_to_string(env)
+}
+
+/// Runs `f` with the [`Env`] of a native method that cannot report errors to Java.
+fn with_env<'local>(env: &mut EnvUnowned<'local>, f: impl FnOnce(&mut Env<'local>)) {
+  env
+    .with_env_no_catch(|env| {
+      f(env);
+      Ok::<_, jni::errors::Error>(())
+    })
+    .resolve::<jni::errors::LogErrorAndDefault>()
 }
 
 #[derive(Clone, Debug)]
@@ -170,40 +184,41 @@ pub struct AndroidContext {
 
 impl AndroidContext {
   pub fn create_activity(&self, activity_name: &str) -> Result<ActivityId, super::JniCallError> {
-    let vm = unsafe { jni::JavaVM::from_raw(self.java_vm.cast()) }?;
-    let mut env = vm.attach_current_thread_as_daemon()?;
-    let main_activity = unsafe { JObject::from_raw(self.context_jobject.cast()) };
+    let vm = unsafe { jni::JavaVM::from_raw(self.java_vm.cast()) };
+    vm.attach_current_thread(|env| {
+      let main_activity = unsafe { JObject::from_raw(env, self.context_jobject.cast()) };
 
-    let activity_class = find_class(
-      &mut env,
-      &main_activity,
-      format!("{}/{activity_name}", PACKAGE.get().unwrap()),
-    )?;
+      let activity_class = find_class(
+        env,
+        &main_activity,
+        format!("{}/{activity_name}", PACKAGE.get().unwrap()),
+      )?;
 
-    // keep the senders locked until the sender is registered so `onCreate` (main thread)
-    // can tell this activity was requested by a window, even if it runs before we're done here
-    let mut senders = ACTIVITY_CREATED_SENDERS.lock().unwrap();
-    let activity_id = jni_call_method!(
-      env,
-      &main_activity,
-      "startActivity",
-      "(Ljava/lang/Class;)I",
-      &[(&activity_class).into()],
-      i
-    )?;
+      // keep the senders locked until the sender is registered so `onCreate` (main thread)
+      // can tell this activity was requested by a window, even if it runs before we're done here
+      let mut senders = ACTIVITY_CREATED_SENDERS.lock().unwrap();
+      let activity_id = jni_call_method!(
+        env,
+        &main_activity,
+        "startActivity",
+        "(Ljava/lang/Class;)I",
+        &[(&activity_class).into()],
+        i
+      )?;
 
-    let (tx, rx) = crossbeam_channel::bounded(1);
-    senders.insert(activity_id, tx);
-    drop(senders);
-    rx.recv_timeout(Duration::from_secs(5)).map_err(|e| {
-      log::error!("failed to create activity {activity_name}: {e}");
-      super::JniCallError::new(
-        jni::errors::Error::JniCall(jni::errors::JniError::Unknown),
-        Some(e.to_string()),
-      )
-    })?;
+      let (tx, rx) = crossbeam_channel::bounded(1);
+      senders.insert(activity_id, tx);
+      drop(senders);
+      rx.recv_timeout(Duration::from_secs(5)).map_err(|e| {
+        log::error!("failed to create activity {activity_name}: {e}");
+        super::JniCallError::new(
+          jni::errors::Error::JniCall(jni::errors::JniError::Unknown),
+          Some(e.to_string()),
+        )
+      })?;
 
-    Ok(activity_id)
+      Ok(activity_id)
+    })
   }
 }
 
@@ -215,8 +230,8 @@ pub type ActivityId = i32;
 pub(crate) static CONTEXTS: LazyLock<Mutex<BTreeMap<ActivityId, AndroidContext>>> =
   LazyLock::new(Default::default);
 // Keeping a reference so we can store it in ndk-context
-static APPLICATION_CONTEXT: OnceLock<GlobalRef> = OnceLock::new();
-static WINDOW_MANAGER: LazyLock<Mutex<BTreeMap<ActivityId, GlobalRef>>> =
+static APPLICATION_CONTEXT: OnceLock<Global<JObject<'static>>> = OnceLock::new();
+static WINDOW_MANAGER: LazyLock<Mutex<BTreeMap<ActivityId, Arc<Global<JObject<'static>>>>>> =
   LazyLock::new(Default::default);
 pub(crate) static ACTIVITY_CREATED_SENDERS: LazyLock<Mutex<BTreeMap<ActivityId, Sender<()>>>> =
   LazyLock::new(Default::default);
@@ -228,15 +243,15 @@ static RESUMED_ACTIVITIES: LazyLock<Mutex<HashSet<ActivityId>>> = LazyLock::new(
 /// Whether the activity that launched the app was created - it is claimed by the app's entry point.
 static FIRST_ACTIVITY_CREATED: AtomicBool = AtomicBool::new(false);
 
-pub fn main_window_manager() -> Option<GlobalRef> {
+pub fn main_window_manager() -> Option<Arc<Global<JObject<'static>>>> {
   WINDOW_MANAGER.lock().unwrap().values().next().cloned()
 }
 
-pub fn activity_window_manager(activity_id: ActivityId) -> Option<GlobalRef> {
+pub fn activity_window_manager(activity_id: ActivityId) -> Option<Arc<Global<JObject<'static>>>> {
   WINDOW_MANAGER.lock().unwrap().get(&activity_id).cloned()
 }
 
-pub fn window_manager(activity_id: ActivityId) -> Option<GlobalRef> {
+pub fn window_manager(activity_id: ActivityId) -> Option<Arc<Global<JObject<'static>>>> {
   WINDOW_MANAGER.lock().unwrap().get(&activity_id).cloned()
 }
 
@@ -248,9 +263,9 @@ pub fn content_rect() -> Rect {
   CONTENT_RECT.read().unwrap().clone()
 }
 
-fn activity_id(env: &mut JNIEnv<'_>, activity: &JObject<'_>) -> ActivityId {
+fn activity_id(env: &mut Env<'_>, activity: &JObject<'_>) -> ActivityId {
   env
-    .call_method(activity, "getId", "()I", &[])
+    .call_method(activity, jni::jni_str!("getId"), jni::jni_sig!("()I"), &[])
     .unwrap()
     .i()
     .unwrap()
@@ -363,7 +378,7 @@ pub enum WindowEvent {
 }
 
 #[allow(non_snake_case)]
-pub unsafe fn onFirstActivityCreate(_env: JNIEnv, _: JClass, main: fn()) {
+pub unsafe fn onFirstActivityCreate(_env: EnvUnowned, _: JClass, main: fn()) {
   let logpipe = {
     let mut logpipe: [RawFd; 2] = Default::default();
     libc::pipe(logpipe.as_mut_ptr());
@@ -423,162 +438,156 @@ pub unsafe fn onFirstActivityCreate(_env: JNIEnv, _: JClass, main: fn()) {
 
 #[allow(non_snake_case)]
 pub unsafe fn onCreate(
-  mut env: JNIEnv,
+  mut env: EnvUnowned,
   _jclass: JClass,
   activity: JObject,
-  setup: unsafe fn(&str, JNIEnv, &ThreadLooper, GlobalRef),
+  setup: unsafe fn(&str, &mut Env, &ThreadLooper, Global<JObject<'static>>),
 ) {
-  let intent =
-    jni_call_method!(env, &activity, "getIntent", "()Landroid/content/Intent;", l).unwrap();
+  with_env(&mut env, |env| {
+    let intent =
+      jni_call_method!(env, &activity, "getIntent", "()Landroid/content/Intent;", l).unwrap();
 
-  let vm = env.get_java_vm().unwrap();
+    let vm = env.get_java_vm().unwrap();
 
-  APPLICATION_CONTEXT.get_or_init(|| {
-    let application = jni_call_method!(
+    APPLICATION_CONTEXT.get_or_init(|| {
+      let application = jni_call_method!(
+        env,
+        &activity,
+        "getApplicationContext",
+        "()Landroid/content/Context;",
+        l
+      )
+      .unwrap();
+      let application = env.new_global_ref(application).unwrap();
+      ndk_context::initialize_android_context(
+        vm.get_raw() as *mut _,
+        application.as_raw() as *mut _,
+      );
+      application
+    });
+
+    let activity_id = jni_call_method!(env, &activity, "getId", "()I", i).unwrap();
+
+    let activity_name = jni_call_method!(
       env,
       &activity,
-      "getApplicationContext",
-      "()Landroid/content/Context;",
+      "getLocalClassName",
+      "()Ljava/lang/String;",
       l
     )
     .unwrap();
-    let application = env.new_global_ref(application).unwrap();
-    ndk_context::initialize_android_context(
-      vm.get_java_vm_pointer() as *mut _,
-      application.as_obj().as_raw() as *mut _,
-    );
-    application
-  });
+    let activity_name = jstring_to_string(env, activity_name).unwrap();
 
-  let activity_id = jni_call_method!(env, &activity, "getId", "()I", i).unwrap();
+    // Initialize global context
+    let window_manager = jni_call_method!(
+      env,
+      &activity,
+      "getWindowManager",
+      "()Landroid/view/WindowManager;",
+      l
+    )
+    .unwrap();
+    let window_manager = env.new_global_ref(window_manager).unwrap();
+    WINDOW_MANAGER
+      .lock()
+      .unwrap()
+      .insert(activity_id, Arc::new(window_manager));
+    let activity = env.new_global_ref(activity).unwrap();
 
-  let activity_name: JString = jni_call_method!(
-    env,
-    &activity,
-    "getLocalClassName",
-    "()Ljava/lang/String;",
-    l
-  )
-  .unwrap()
-  .into();
-  let activity_name = env
-    .get_string(&activity_name)
-    .unwrap()
-    .to_string_lossy()
-    .to_string();
+    let is_first_activity = !FIRST_ACTIVITY_CREATED.swap(true, Ordering::SeqCst);
+    let is_recreated = {
+      let mut contexts = CONTEXTS.lock().unwrap();
+      // the activity keeps its ID when it is recreated due to a configuration change,
+      // so it stays attached to its window
+      let previous = contexts.insert(
+        activity_id,
+        AndroidContext {
+          java_vm: vm.get_raw() as *mut _,
+          context_jobject: activity.as_raw() as *mut _,
+          activity_name,
+          window_created: false,
+        },
+      );
+      if let Some(previous) = &previous {
+        contexts.get_mut(&activity_id).unwrap().window_created = previous.window_created;
+      }
+      previous.is_some()
+    };
+    let looper = ThreadLooper::for_thread().unwrap();
+    setup(PACKAGE.get().unwrap(), env, &looper, activity);
 
-  // Initialize global context
-  let window_manager = jni_call_method!(
-    env,
-    &activity,
-    "getWindowManager",
-    "()Landroid/view/WindowManager;",
-    l
-  )
-  .unwrap();
-  let window_manager = env.new_global_ref(window_manager).unwrap();
-  WINDOW_MANAGER
-    .lock()
-    .unwrap()
-    .insert(activity_id, window_manager);
-  let activity = env.new_global_ref(activity).unwrap();
-  let thread_env = vm.attach_current_thread_as_daemon().unwrap();
+    let created_by_window = if let Some(tx) = ACTIVITY_CREATED_SENDERS
+      .lock()
+      .unwrap()
+      .remove(&activity_id)
+    {
+      let _ = tx.send(());
+      true
+    } else {
+      false
+    };
 
-  let is_first_activity = !FIRST_ACTIVITY_CREATED.swap(true, Ordering::SeqCst);
-  let is_recreated = {
-    let mut contexts = CONTEXTS.lock().unwrap();
-    // the activity keeps its ID when it is recreated due to a configuration change,
-    // so it stays attached to its window
-    let previous = contexts.insert(
-      activity_id,
-      AndroidContext {
-        java_vm: vm.get_java_vm_pointer() as *mut _,
-        context_jobject: activity.as_obj().as_raw() as *mut _,
-        activity_name,
-        window_created: false,
-      },
-    );
-    if let Some(previous) = &previous {
-      contexts.get_mut(&activity_id).unwrap().window_created = previous.window_created;
+    // the first activity is handled by the app's entry point
+    if !is_first_activity && !is_recreated && !created_by_window {
+      wake(Event::ActivityRequested {
+        id: WindowId(super::WindowId(activity_id)),
+      });
     }
-    previous.is_some()
-  };
-  let looper = ThreadLooper::for_thread().unwrap();
-  setup(PACKAGE.get().unwrap(), thread_env, &looper, activity);
 
-  let created_by_window = if let Some(tx) = ACTIVITY_CREATED_SENDERS
-    .lock()
-    .unwrap()
-    .remove(&activity_id)
-  {
-    let _ = tx.send(());
-    true
-  } else {
-    false
-  };
-
-  // the first activity is handled by the app's entry point
-  if !is_first_activity && !is_recreated && !created_by_window {
-    wake(Event::ActivityRequested {
-      id: WindowId(super::WindowId(activity_id)),
-    });
-  }
-
-  handle_intent(env, intent);
+    handle_intent(env, intent);
+  })
 }
 
 #[allow(non_snake_case)]
-pub unsafe fn onResume(mut env: JNIEnv, _: JClass, activity: JObject) {
-  let activity_id = activity_id(&mut env, &activity);
-  let did_resume = !RESUMED_ACTIVITIES.lock().unwrap().insert(activity_id);
-  // first Activity onResume() is called even after onCreate()
-  // to match the iOS implementation, we ignore the first resume event
-  if did_resume {
-    wake(Event::Resume {
-      id: WindowId(super::WindowId(activity_id)),
-    });
-  }
+pub unsafe fn onResume(mut env: EnvUnowned, _: JClass, activity: JObject) {
+  with_env(&mut env, |env| {
+    let activity_id = activity_id(env, &activity);
+    let did_resume = !RESUMED_ACTIVITIES.lock().unwrap().insert(activity_id);
+    // first Activity onResume() is called even after onCreate()
+    // to match the iOS implementation, we ignore the first resume event
+    if did_resume {
+      wake(Event::Resume {
+        id: WindowId(super::WindowId(activity_id)),
+      });
+    }
+  })
 }
 
 #[allow(non_snake_case)]
-pub unsafe fn onPause(mut env: JNIEnv, _: JClass, activity: JObject) {
-  let activity_id = activity_id(&mut env, &activity);
-  wake(Event::Pause {
-    id: WindowId(super::WindowId(activity_id)),
-  });
+pub unsafe fn onPause(mut env: EnvUnowned, _: JClass, activity: JObject) {
+  with_env(&mut env, |env| {
+    let activity_id = activity_id(env, &activity);
+    wake(Event::Pause {
+      id: WindowId(super::WindowId(activity_id)),
+    });
+  })
 }
 
 #[allow(non_snake_case)]
 pub unsafe fn onWindowFocusChanged(
-  mut env: JNIEnv,
+  mut env: EnvUnowned,
   _: JClass,
   activity: JObject,
   has_focus: libc::c_int,
 ) {
-  let activity_id = env
-    .call_method(&activity, "getId", "()I", &[])
-    .unwrap()
-    .i()
-    .unwrap();
-  let event = Event::WindowEvent {
-    id: WindowId(super::WindowId(activity_id)),
-    event: WindowEvent::Focused(has_focus != 0),
-  };
-  wake(event);
+  with_env(&mut env, |env| {
+    let activity_id = activity_id(env, &activity);
+    let event = Event::WindowEvent {
+      id: WindowId(super::WindowId(activity_id)),
+      event: WindowEvent::Focused(has_focus != 0),
+    };
+    wake(event);
+  })
 }
 
 #[allow(non_snake_case)]
-pub unsafe fn onNewIntent(env: JNIEnv, _: JClass, intent: JObject) {
-  handle_intent(env, intent);
+pub unsafe fn onNewIntent(mut env: EnvUnowned, _: JClass, intent: JObject) {
+  with_env(&mut env, |env| handle_intent(env, intent))
 }
 
-pub unsafe fn handle_intent(mut env: JNIEnv, intent: JObject) {
-  let action = jni_call_method!(env, &intent, "getAction", "()Ljava/lang/String;", l)
-    .unwrap()
-    .into();
-  let action = env
-    .get_string(&action)
-    .map(|action| action.to_string_lossy().to_string());
+pub unsafe fn handle_intent(env: &mut Env<'_>, intent: JObject<'_>) {
+  let action = jni_call_method!(env, &intent, "getAction", "()Ljava/lang/String;", l).unwrap();
+  let action = jstring_to_string(env, action);
 
   let Ok(action) = action else {
     return;
@@ -598,13 +607,7 @@ pub unsafe fn handle_intent(mut env: JNIEnv, intent: JObject) {
   let intent_type = jni_call_method!(env, &intent, "getType", "()Ljava/lang/String;", l)
     .ok()
     .filter(|jstr| !jstr.is_null())
-    .map(|jstr| jstr.into())
-    .and_then(|intent_type: JString| {
-      env
-        .get_string(&intent_type)
-        .ok()
-        .map(|s| s.to_string_lossy().to_string())
-    });
+    .and_then(|jstr| jstring_to_string(env, jstr).ok());
 
   // Handle text/plain intents (EXTRA_TEXT)
   if intent_type.as_deref() == Some("text/plain") {
@@ -618,13 +621,7 @@ pub unsafe fn handle_intent(mut env: JNIEnv, intent: JObject) {
       l
     )
     .ok()
-    .and_then(|jstr| {
-      let jstr: JString = jstr.into();
-      env
-        .get_string(&jstr)
-        .ok()
-        .map(|s| s.to_string_lossy().to_string())
-    });
+    .and_then(|jstr| jstring_to_string(env, jstr).ok());
 
     if let Some(text) = extra_text {
       if !text.is_empty() {
@@ -674,15 +671,9 @@ pub unsafe fn handle_intent(mut env: JNIEnv, intent: JObject) {
           .filter(|uri| !uri.is_null());
 
         if let Some(uri) = uri {
-          let uri_string: JString =
-            jni_call_method!(env, &uri, "toString", "()Ljava/lang/String;", l)
-              .unwrap()
-              .into();
-          let uri_str = env
-            .get_string(&uri_string)
-            .unwrap()
-            .to_string_lossy()
-            .to_string();
+          let uri_string =
+            jni_call_method!(env, &uri, "toString", "()Ljava/lang/String;", l).unwrap();
+          let uri_str = jstring_to_string(env, uri_string).unwrap();
           if let Ok(url) = url::Url::parse(&uri_str) {
             urls.insert(url);
           } else {
@@ -712,15 +703,9 @@ pub unsafe fn handle_intent(mut env: JNIEnv, intent: JObject) {
     .filter(|extra_stream| !extra_stream.is_null());
 
     if let Some(stream_uri) = extra_stream {
-      let uri_string: JString =
-        jni_call_method!(env, &stream_uri, "toString", "()Ljava/lang/String;", l)
-          .unwrap()
-          .into();
-      let uri_str = env
-        .get_string(&uri_string)
-        .unwrap()
-        .to_string_lossy()
-        .to_string();
+      let uri_string =
+        jni_call_method!(env, &stream_uri, "toString", "()Ljava/lang/String;", l).unwrap();
+      let uri_str = jstring_to_string(env, uri_string).unwrap();
       if let Ok(url) = url::Url::parse(&uri_str) {
         urls.insert(url);
       } else {
@@ -734,13 +719,7 @@ pub unsafe fn handle_intent(mut env: JNIEnv, intent: JObject) {
     let data_string = jni_call_method!(env, &intent, "getDataString", "()Ljava/lang/String;", l)
       .ok()
       .filter(|data_string| !data_string.is_null())
-      .and_then(|jstr| {
-        let jstr: JString = jstr.into();
-        env
-          .get_string(&jstr)
-          .ok()
-          .map(|s| s.to_string_lossy().to_string())
-      });
+      .and_then(|jstr| jstring_to_string(env, jstr).ok());
 
     if let Some(data_str) = data_string {
       if let Ok(url) = url::Url::parse(&data_str) {
@@ -760,45 +739,47 @@ pub unsafe fn handle_intent(mut env: JNIEnv, intent: JObject) {
 }
 
 #[allow(non_snake_case)]
-pub unsafe fn onStart(mut env: JNIEnv, _: JClass, activity: JObject) {
-  let activity_id = activity_id(&mut env, &activity);
-  wake(Event::WindowEvent {
-    id: WindowId(super::WindowId(activity_id)),
-    event: WindowEvent::Started,
-  });
-}
-
-#[allow(non_snake_case)]
-pub unsafe fn onStop(mut env: JNIEnv, _: JClass, activity: JObject) {
-  let activity_id = activity_id(&mut env, &activity);
-  wake(Event::WindowEvent {
-    id: WindowId(super::WindowId(activity_id)),
-    event: WindowEvent::Stopped,
-  });
-}
-
-#[allow(non_snake_case)]
-pub unsafe fn onDestroy(mut env: JNIEnv, _: JClass, activity: JObject) {
-  let activity_id = env
-    .call_method(&activity, "getId", "()I", &[])
-    .unwrap()
-    .i()
-    .unwrap();
-
-  let is_changing_configurations =
-    jni_call_method!(env, &activity, "isChangingConfigurations", "()Z", z).unwrap();
-
-  // keep our Rust window references alive when the activity is going to be recreated due to configuration changes
-  // e.g. rotation, multi window mode change etc
-  if !is_changing_configurations {
+pub unsafe fn onStart(mut env: EnvUnowned, _: JClass, activity: JObject) {
+  with_env(&mut env, |env| {
+    let activity_id = activity_id(env, &activity);
     wake(Event::WindowEvent {
       id: WindowId(super::WindowId(activity_id)),
-      event: WindowEvent::Destroyed,
+      event: WindowEvent::Started,
     });
-    CONTEXTS.lock().unwrap().remove(&activity_id);
-    WINDOW_MANAGER.lock().unwrap().remove(&activity_id);
-    RESUMED_ACTIVITIES.lock().unwrap().remove(&activity_id);
-  }
+  })
+}
+
+#[allow(non_snake_case)]
+pub unsafe fn onStop(mut env: EnvUnowned, _: JClass, activity: JObject) {
+  with_env(&mut env, |env| {
+    let activity_id = activity_id(env, &activity);
+    wake(Event::WindowEvent {
+      id: WindowId(super::WindowId(activity_id)),
+      event: WindowEvent::Stopped,
+    });
+  })
+}
+
+#[allow(non_snake_case)]
+pub unsafe fn onDestroy(mut env: EnvUnowned, _: JClass, activity: JObject) {
+  with_env(&mut env, |env| {
+    let activity_id = activity_id(env, &activity);
+
+    let is_changing_configurations =
+      jni_call_method!(env, &activity, "isChangingConfigurations", "()Z", z).unwrap();
+
+    // keep our Rust window references alive when the activity is going to be recreated due to configuration changes
+    // e.g. rotation, multi window mode change etc
+    if !is_changing_configurations {
+      wake(Event::WindowEvent {
+        id: WindowId(super::WindowId(activity_id)),
+        event: WindowEvent::Destroyed,
+      });
+      CONTEXTS.lock().unwrap().remove(&activity_id);
+      WINDOW_MANAGER.lock().unwrap().remove(&activity_id);
+      RESUMED_ACTIVITIES.lock().unwrap().remove(&activity_id);
+    }
+  })
 }
 
 ///////////////////////////////////////////////
@@ -806,7 +787,7 @@ pub unsafe fn onDestroy(mut env: JNIEnv, _: JClass, activity: JObject) {
 ///////////////////////////////////////////////
 
 #[allow(non_snake_case)]
-pub unsafe fn onLowMemory(_: JNIEnv, _: JClass) {
+pub unsafe fn onLowMemory(_: EnvUnowned, _: JClass) {
   wake(Event::LowMemory);
 }
 

@@ -64,15 +64,22 @@ macro_rules! jni_handle_error {
   ($env:ident, $e:expr) => {{
     let e = $e;
     let message = (|| -> jni::errors::Result<Option<String>> {
-      if $env.exception_check()? {
-        let throwable = $env.exception_occurred()?;
-        $env.exception_clear()?;
+      if $env.exception_check() {
+        let throwable = $env
+          .exception_occurred()
+          .ok_or(jni::errors::Error::NullPtr("exception_occurred"))?;
+        $env.exception_clear();
 
         let message = $env
-          .call_method(&throwable, "toString", "()Ljava/lang/String;", &[])?
+          .call_method(
+            &throwable,
+            jni::jni_str!("toString"),
+            jni::jni_sig!("()Ljava/lang/String;"),
+            &[],
+          )?
           .l()?;
-        let message: jni::objects::JString = message.into();
-        return $env.get_string(&message).map(|s| Some(s.into()));
+        let message = $env.cast_local::<jni::objects::JString>(message)?;
+        return message.try_to_string($env).map(Some);
       }
 
       Ok(None)
@@ -107,14 +114,14 @@ macro_rules! jni_handle_error {
 }
 
 macro_rules! jni_call_method {
-  ($env:ident, $obj:expr, $method:expr, $sig:expr, $args:expr, $ret_typ:ident) => {{
+  ($env:ident, $obj:expr, $method:literal, $sig:literal, $args:expr, $ret_typ:ident) => {{
     $env
-      .call_method($obj, $method, $sig, $args)
+      .call_method($obj, jni::jni_str!($method), jni::jni_sig!($sig), $args)
       .and_then(|v| v.$ret_typ())
       .map_err(|e| jni_handle_error!($env, e))
   }};
 
-  ($env:ident, $obj:expr, $method:expr, $sig:expr, $ret_typ:ident) => {
+  ($env:ident, $obj:expr, $method:literal, $sig:literal, $ret_typ:ident) => {
     jni_call_method!($env, $obj, $method, $sig, &[], $ret_typ)
   };
 }
@@ -927,7 +934,7 @@ impl Window {
     // TODO: Use main activity instead?
     let mut handle = rwh_04::AndroidNdkHandle::empty();
     if let Some(w) = ndk_glue::activity_window_manager(self.activity_id).as_ref() {
-      handle.a_native_window = w.as_obj().as_raw() as *mut _;
+      handle.a_native_window = w.as_raw() as *mut _;
     } else {
       panic!("Cannot get the native window, it's null and will always be null before WindowEvent::Resumed and after WindowEvent::Suspended. Make sure you only call this function between those events.");
     };
@@ -939,7 +946,7 @@ impl Window {
     // TODO: Use main activity instead?
     let mut handle = rwh_05::AndroidNdkWindowHandle::empty();
     if let Some(w) = ndk_glue::activity_window_manager(self.activity_id).as_ref() {
-      handle.a_native_window = w.as_obj().as_raw() as *mut _;
+      handle.a_native_window = w.as_raw() as *mut _;
     } else {
       panic!("Cannot get the native window, it's null and will always be null before WindowEvent::Resumed and after WindowEvent::Suspended. Make sure you only call this function between those events.");
     };
@@ -955,8 +962,7 @@ impl Window {
   pub fn raw_window_handle_rwh_06(&self) -> Result<rwh_06::RawWindowHandle, rwh_06::HandleError> {
     // TODO: Use main activity instead?
     if let Some(w) = ndk_glue::activity_window_manager(self.activity_id).as_ref() {
-      let native_window =
-        unsafe { std::ptr::NonNull::new_unchecked(w.as_obj().as_raw() as *mut _) };
+      let native_window = unsafe { std::ptr::NonNull::new_unchecked(w.as_raw() as *mut _) };
       // native_window shuldn't be null
       let handle = rwh_06::AndroidNdkWindowHandle::new(native_window);
       Ok(rwh_06::RawWindowHandle::AndroidNdk(handle))
@@ -994,7 +1000,7 @@ pub(crate) use crate::icon::NoIcon as PlatformIcon;
 pub struct MonitorHandle;
 
 fn current_window_metrics_size(
-  env: &mut jni::JNIEnv<'_>,
+  env: &mut jni::Env<'_>,
   window_manager: &jni::objects::JObject<'_>,
 ) -> Option<PhysicalSize<u32>> {
   let metrics = jni_call_method!(
@@ -1013,7 +1019,7 @@ fn current_window_metrics_size(
 }
 
 fn legacy_display_metrics_size(
-  env: &mut jni::JNIEnv<'_>,
+  env: &mut jni::Env<'_>,
   window_manager: &jni::objects::JObject<'_>,
 ) -> Option<PhysicalSize<u32>> {
   let display = jni_call_method!(
@@ -1025,7 +1031,11 @@ fn legacy_display_metrics_size(
   )
   .ok()?;
   let display_metrics = env
-    .new_object("android/util/DisplayMetrics", "()V", &[])
+    .new_object(
+      jni::jni_str!("android/util/DisplayMetrics"),
+      jni::jni_sig!("()V"),
+      &[],
+    )
     .ok()?;
 
   jni_call_method!(
@@ -1039,11 +1049,19 @@ fn legacy_display_metrics_size(
   .ok()?;
 
   let width = env
-    .get_field(&display_metrics, "widthPixels", "I")
+    .get_field(
+      &display_metrics,
+      jni::jni_str!("widthPixels"),
+      jni::jni_sig!("I"),
+    )
     .and_then(|v| v.i())
     .ok()?;
   let height = env
-    .get_field(&display_metrics, "heightPixels", "I")
+    .get_field(
+      &display_metrics,
+      jni::jni_str!("heightPixels"),
+      jni::jni_sig!("I"),
+    )
     .and_then(|v| v.i())
     .ok()?;
 
@@ -1066,30 +1084,32 @@ impl MonitorHandle {
     let Some(ctx) = ndk_glue::main_android_context() else {
       return PhysicalSize::new(0, 0);
     };
-    let Ok(vm) = (unsafe { jni::JavaVM::from_raw(ctx.java_vm.cast()) }) else {
-      return PhysicalSize::new(0, 0);
-    };
-    let Ok(mut env) = vm.attach_current_thread() else {
-      return PhysicalSize::new(0, 0);
-    };
-    let window_manager = w.as_obj();
+    let vm = unsafe { jni::JavaVM::from_raw(ctx.java_vm.cast()) };
+    vm.attach_current_thread(|env| -> jni::errors::Result<PhysicalSize<u32>> {
+      let window_manager: &jni::objects::JObject<'_> = w;
 
-    let sdk_int = env
-      .get_static_field("android/os/Build$VERSION", "SDK_INT", "I")
-      .and_then(|v| v.i())
-      .unwrap_or(0);
+      let sdk_int = env
+        .get_static_field(
+          jni::jni_str!("android/os/Build$VERSION"),
+          jni::jni_str!("SDK_INT"),
+          jni::jni_sig!("I"),
+        )
+        .and_then(|v| v.i())
+        .unwrap_or(0);
 
-    let metrics_size = if sdk_int >= 30 {
-      current_window_metrics_size(&mut env, window_manager)
-    } else {
-      legacy_display_metrics_size(&mut env, window_manager)
-    };
+      let metrics_size = if sdk_int >= 30 {
+        current_window_metrics_size(env, window_manager)
+      } else {
+        legacy_display_metrics_size(env, window_manager)
+      };
 
-    if metrics_size.is_none() && env.exception_check().unwrap_or(false) {
-      let _ = env.exception_clear();
-    }
+      if metrics_size.is_none() && env.exception_check() {
+        env.exception_clear();
+      }
 
-    metrics_size.unwrap_or(PhysicalSize::new(0, 0))
+      Ok(metrics_size.unwrap_or(PhysicalSize::new(0, 0)))
+    })
+    .unwrap_or(PhysicalSize::new(0, 0))
   }
 
   pub fn position(&self) -> PhysicalPosition<i32> {
