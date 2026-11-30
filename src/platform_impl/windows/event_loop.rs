@@ -2315,7 +2315,7 @@ unsafe extern "system" fn thread_event_target_callback<T: 'static>(
         }
       }
 
-      // Default WM_PAINT behaviour. This makes sure modals and popups are shown immediatly when opening them.
+      // Default WM_PAINT behaviour. This makes sure modals and popups are shown immediately when opening them.
       DefWindowProcW(window, msg, wparam, lparam)
     }
 
