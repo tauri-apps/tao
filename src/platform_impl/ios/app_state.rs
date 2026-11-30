@@ -464,7 +464,7 @@ impl AppState {
       }
       (_, ControlFlow::ExitWithCode(_)) => {
         // https://developer.apple.com/library/archive/qa/qa1561/_index.html
-        // it is not possible to quit an iOS app gracefully and programatically
+        // it is not possible to quit an iOS app gracefully and programmatically
         warn!("`ControlFlow::Exit` ignored on iOS");
         self.control_flow = old
       }
