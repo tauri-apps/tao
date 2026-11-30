@@ -1191,7 +1191,7 @@ impl<T: 'static> EventLoop<T> {
           let timer = deadline.map(|deadline| {
             let delay = deadline.saturating_duration_since(Instant::now());
             // GLib counts whole milliseconds; round up so the loop never wakes before the deadline.
-            let delay = Duration::from_millis(delay.as_micros().div_ceil(1000) as u64);
+            let delay = Duration::from_millis(delay.as_nanos().div_ceil(1_000_000) as u64);
             let timer = glib::timeout_source_new(delay, None, glib::Priority::DEFAULT, || {
               glib::ControlFlow::Break
             });
