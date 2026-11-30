@@ -62,6 +62,8 @@ pub struct EventLoopWindowTarget<T> {
   pub(crate) window_requests_tx: async_channel::Sender<(WindowId, WindowRequest)>,
   /// Draw event sender
   pub(crate) draw_tx: crossbeam_channel::Sender<WindowId>,
+  /// Theme set by the application, which system theme changes must not override
+  pub(crate) explicit_theme: Rc<Cell<Option<Theme>>>,
   _marker: std::marker::PhantomData<T>,
 }
 
@@ -252,6 +254,7 @@ impl<T: 'static> EventLoop<T> {
       windows: Rc::new(RefCell::new(HashSet::new())),
       window_requests_tx,
       draw_tx: draw_tx_,
+      explicit_theme: Rc::new(Cell::new(None)),
       _marker: std::marker::PhantomData,
     };
 
@@ -294,6 +297,8 @@ impl<T: 'static> EventLoop<T> {
         log::debug!("Unable to receive theme changed events: {e}");
       }
     }
+
+    let explicit_theme = window_target.explicit_theme.clone();
 
     // Window Request
     let mut handle_window_request = move |(id, request): (WindowId, _)| {
@@ -465,6 +470,7 @@ impl<T: 'static> EventLoop<T> {
           WindowRequest::ProgressBarState(_) => unreachable!(),
           WindowRequest::BadgeCount(_, _) => unreachable!(),
           WindowRequest::SetTheme(_) => unreachable!(),
+          WindowRequest::SystemThemeChanged(_) => unreachable!(),
           WindowRequest::WireUpEvents {
             transparent,
             fullscreen,
@@ -973,7 +979,18 @@ impl<T: 'static> EventLoop<T> {
           WindowRequest::BadgeCount(count, desktop_filename) => {
             taskbar.update_count(count, desktop_filename);
           }
-          WindowRequest::SetTheme(theme) => {
+          WindowRequest::SetTheme(_) | WindowRequest::SystemThemeChanged(_) => {
+            // A theme the application set explicitly wins over the system's,
+            // until the application sets `None` to follow the system again.
+            let theme = match request {
+              WindowRequest::SetTheme(theme) => {
+                explicit_theme.set(theme);
+                theme
+              }
+              WindowRequest::SystemThemeChanged(_) if explicit_theme.get().is_some() => return,
+              WindowRequest::SystemThemeChanged(theme) => Some(theme),
+              _ => unreachable!(),
+            };
             // `None` means "follow the system", not light.
             #[cfg(feature = "dbus")]
             let theme = theme.or_else(|| super::portal::theme().ok());
