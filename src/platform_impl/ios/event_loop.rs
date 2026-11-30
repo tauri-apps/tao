@@ -25,11 +25,11 @@ use crate::platform_impl::platform::{
   app_state,
   ffi::{
     id, kCFRunLoopAfterWaiting, kCFRunLoopBeforeWaiting, kCFRunLoopCommonModes,
-    kCFRunLoopDefaultMode, kCFRunLoopEntry, kCFRunLoopExit, nil, CFIndex, CFRelease,
-    CFRunLoopActivity, CFRunLoopAddObserver, CFRunLoopAddSource, CFRunLoopGetMain,
-    CFRunLoopObserverCreate, CFRunLoopObserverRef, CFRunLoopSourceContext, CFRunLoopSourceCreate,
-    CFRunLoopSourceInvalidate, CFRunLoopSourceRef, CFRunLoopSourceSignal, CFRunLoopWakeUp,
-    NSStringRust, UIApplicationMain, UIUserInterfaceIdiom,
+    kCFRunLoopDefaultMode, kCFRunLoopExit, nil, CFIndex, CFRelease, CFRunLoopActivity,
+    CFRunLoopAddObserver, CFRunLoopAddSource, CFRunLoopGetMain, CFRunLoopObserverCreate,
+    CFRunLoopObserverRef, CFRunLoopSourceContext, CFRunLoopSourceCreate, CFRunLoopSourceInvalidate,
+    CFRunLoopSourceRef, CFRunLoopSourceSignal, CFRunLoopWakeUp, NSStringRust, UIApplicationMain,
+    UIUserInterfaceIdiom,
   },
   monitor, set_badge_count, view, MonitorHandle,
 };
@@ -253,7 +253,6 @@ fn setup_control_flow_observers() {
         #[allow(non_upper_case_globals)]
         match activity {
           kCFRunLoopAfterWaiting => app_state::handle_wakeup_transition(),
-          kCFRunLoopEntry => unimplemented!(), // not expected to ever happen
           _ => unreachable!(),
         }
       }
@@ -305,7 +304,7 @@ fn setup_control_flow_observers() {
 
     let begin_observer = CFRunLoopObserverCreate(
       ptr::null_mut(),
-      kCFRunLoopEntry | kCFRunLoopAfterWaiting,
+      kCFRunLoopAfterWaiting,
       1, // repeat = true
       CFIndex::MIN,
       control_flow_begin_handler,

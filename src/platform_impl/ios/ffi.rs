@@ -373,7 +373,6 @@ pub type CFRunLoopActivity = CFOptionFlags;
 pub type CFAbsoluteTime = CFTimeInterval;
 pub type CFTimeInterval = f64;
 
-pub const kCFRunLoopEntry: CFRunLoopActivity = 0;
 pub const kCFRunLoopBeforeWaiting: CFRunLoopActivity = 1 << 5;
 pub const kCFRunLoopAfterWaiting: CFRunLoopActivity = 1 << 6;
 pub const kCFRunLoopExit: CFRunLoopActivity = 1 << 7;
