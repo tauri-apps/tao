@@ -21,7 +21,6 @@ use objc2_core_graphics::{
   CGDisplayModelNumber, CGDisplayPixelsHigh, CGDisplayPixelsWide, CGError, CGGetActiveDisplayList,
   CGMainDisplayID, CGRectContainsPoint,
 };
-#[allow(deprecated)]
 use objc2_core_video::{kCVReturnSuccess, CVDisplayLink, CVTimeFlags};
 use objc2_foundation::{ns_string, MainThreadMarker, NSNumber};
 
@@ -180,9 +179,11 @@ impl fmt::Debug for MonitorHandle {
 
 impl MonitorHandle {
   fn uuid(&self) -> Option<u128> {
-    let uuid = unsafe { ffi::CGDisplayCreateUUIDFromDisplayID(self.0) };
-    // The Create function transfers a retain.
-    let uuid = unsafe { CFRetained::from_raw(NonNull::new(uuid)?) };
+    let ptr = unsafe { ffi::CGDisplayCreateUUIDFromDisplayID(self.0) };
+    let ptr = NonNull::new(ptr)?;
+    // SAFETY: `CGDisplayCreateUUIDFromDisplayID` is a "create" function, so the pointer has
+    // +1 retain count.
+    let uuid = unsafe { CFRetained::from_raw(ptr) };
     Some(u128::from_ne_bytes(uuid.uuid_bytes().into()))
   }
 
@@ -192,7 +193,7 @@ impl MonitorHandle {
 
   pub fn name(&self) -> Option<String> {
     let screen_num = CGDisplayModelNumber(self.0);
-    Some(format!("Monitor #{}", screen_num))
+    Some(format!("Monitor #{screen_num}"))
   }
 
   #[inline]
