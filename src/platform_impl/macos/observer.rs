@@ -56,7 +56,6 @@ extern "C-unwind" fn control_flow_begin_handler(
           AppState::wakeup(panic_info);
           //trace!("Completed `CFRunLoopAfterWaiting`");
         }
-        CFRunLoopActivity::Entry => unimplemented!(), // not expected to ever happen
         _ => unreachable!(),
       }
     });
@@ -115,7 +114,7 @@ pub fn setup_control_flow_observers(panic_info: Weak<PanicInfo>) {
     };
     let run_loop = RunLoop::get();
     run_loop.add_observer(
-      CFRunLoopActivity::Entry | CFRunLoopActivity::AfterWaiting,
+      CFRunLoopActivity::AfterWaiting,
       CFIndex::MIN,
       Some(control_flow_begin_handler),
       &mut context as *mut _,
