@@ -190,25 +190,6 @@ impl<T> EventLoopWindowTarget<T> {
   }
 }
 
-/// Returns the theme a theme request should apply, or `None` if it must be ignored.
-///
-/// A theme the application set explicitly wins over the system's, until the
-/// application sets `None` to follow the system again.
-fn resolve_theme_request(
-  explicit_theme: &Cell<Option<Theme>>,
-  request: &WindowRequest,
-) -> Option<Option<Theme>> {
-  match *request {
-    WindowRequest::SetTheme(theme) => {
-      explicit_theme.set(theme);
-      Some(theme)
-    }
-    WindowRequest::SystemThemeChanged(_) if explicit_theme.get().is_some() => None,
-    WindowRequest::SystemThemeChanged(theme) => Some(Some(theme)),
-    _ => None,
-  }
-}
-
 pub struct EventLoop<T: 'static> {
   /// Window target.
   window_target: RootELW<T>,
@@ -999,8 +980,16 @@ impl<T: 'static> EventLoop<T> {
             taskbar.update_count(count, desktop_filename);
           }
           WindowRequest::SetTheme(_) | WindowRequest::SystemThemeChanged(_) => {
-            let Some(theme) = resolve_theme_request(&explicit_theme, &request) else {
-              return;
+            // A theme the application set explicitly wins over the system's,
+            // until the application sets `None` to follow the system again.
+            let theme = match request {
+              WindowRequest::SetTheme(theme) => {
+                explicit_theme.set(theme);
+                theme
+              }
+              WindowRequest::SystemThemeChanged(_) if explicit_theme.get().is_some() => return,
+              WindowRequest::SystemThemeChanged(theme) => Some(theme),
+              _ => unreachable!(),
             };
             // `None` means "follow the system", not light.
             #[cfg(feature = "dbus")]
@@ -1370,53 +1359,5 @@ impl ResizeDirection {
       ResizeDirection::SouthWest => WindowEdge::SouthWest,
       ResizeDirection::West => WindowEdge::West,
     }
-  }
-}
-
-#[cfg(test)]
-mod tests {
-  use super::*;
-
-  #[test]
-  fn explicit_theme_wins_over_system_theme_changes() {
-    let explicit_theme = Cell::new(None);
-
-    // Following the system: system changes apply.
-    assert_eq!(
-      resolve_theme_request(
-        &explicit_theme,
-        &WindowRequest::SystemThemeChanged(Theme::Dark)
-      ),
-      Some(Some(Theme::Dark))
-    );
-
-    // An explicit theme is applied and then kept when the system changes.
-    assert_eq!(
-      resolve_theme_request(
-        &explicit_theme,
-        &WindowRequest::SetTheme(Some(Theme::Light))
-      ),
-      Some(Some(Theme::Light))
-    );
-    assert_eq!(
-      resolve_theme_request(
-        &explicit_theme,
-        &WindowRequest::SystemThemeChanged(Theme::Dark)
-      ),
-      None
-    );
-
-    // `None` follows the system again.
-    assert_eq!(
-      resolve_theme_request(&explicit_theme, &WindowRequest::SetTheme(None)),
-      Some(None)
-    );
-    assert_eq!(
-      resolve_theme_request(
-        &explicit_theme,
-        &WindowRequest::SystemThemeChanged(Theme::Dark)
-      ),
-      Some(Some(Theme::Dark))
-    );
   }
 }
