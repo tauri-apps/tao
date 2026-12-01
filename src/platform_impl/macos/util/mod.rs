@@ -102,7 +102,11 @@ pub fn cursor_position() -> Result<PhysicalPosition<f64>, ExternalError> {
   let point = NSEvent::mouseLocation();
   let y = CGDisplay::main().pixels_high() as f64 - point.y;
   let point = LogicalPosition::new(point.x, y);
-  Ok(point.to_physical(super::monitor::primary_monitor().scale_factor()))
+  // Convert with the scale factor of the monitor under the cursor, falling back
+  // to the primary monitor if the point is outside every display.
+  let monitor =
+    super::monitor::from_point(point.x, point.y).unwrap_or_else(super::monitor::primary_monitor);
+  Ok(point.to_physical(monitor.scale_factor()))
 }
 
 pub unsafe fn create_input_context(view: &NSView) -> IdRef {
