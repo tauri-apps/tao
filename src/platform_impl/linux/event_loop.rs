@@ -9,7 +9,7 @@ use std::{
   process,
   rc::Rc,
   sync::atomic::{AtomicBool, Ordering},
-  time::Instant,
+  time::{Duration, Instant},
 };
 
 use cairo::{RectangleInt, Region};
@@ -1112,6 +1112,7 @@ impl<T: 'static> EventLoop<T> {
         let mut state = EventState::NewStart;
         let exit_code = loop {
           let mut blocking = false;
+          let mut deadline = None;
           match state {
             EventState::NewStart => match control_flow {
               ControlFlow::ExitWithCode(code) => {
@@ -1157,6 +1158,7 @@ impl<T: 'static> EventLoop<T> {
                   state = EventState::EventQueue;
                 } else {
                   blocking = true;
+                  deadline = Some(requested_resume);
                 }
               }
               _ => {
@@ -1202,7 +1204,22 @@ impl<T: 'static> EventLoop<T> {
               }
             },
           }
+          // A blocking iteration only returns on a GLib event, so the deadline needs its own source.
+          let timer = deadline.map(|deadline| {
+            let delay = deadline.saturating_duration_since(Instant::now());
+            // GLib counts whole milliseconds; round up so the loop never wakes before the deadline.
+            let delay = Duration::from_millis(delay.as_nanos().div_ceil(1_000_000) as u64);
+            let timer = glib::timeout_source_new(delay, None, glib::Priority::DEFAULT, || {
+              glib::ControlFlow::Break
+            });
+            timer.attach(Some(&context));
+            timer
+          });
           gtk::main_iteration_do(blocking);
+          if let Some(timer) = timer {
+            // No-op if the timer already fired.
+            timer.destroy();
+          }
         };
         if let Some(run_device_thread) = run_device_thread {
           run_device_thread.store(false, Ordering::Relaxed);
