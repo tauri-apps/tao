@@ -940,6 +940,19 @@ impl WindowDelegate {
     }
   }
 
+  /// `toggleFullScreen:` does nothing if the style mask of the window does
+  /// not contain `Titled` and `Resizable`. This sets that style mask
+  /// temporarily. `restore_state_from_fullscreen` restores the previous mask
+  /// when the window exits fullscreen.
+  pub(super) fn prepare_to_enter_native_fullscreen(&self) {
+    let curr_mask = unsafe { self.window().styleMask() };
+    let required = NSWindowStyleMask::Titled | NSWindowStyleMask::Resizable;
+    if !curr_mask.contains(NSWindowStyleMask::FullScreen) && !curr_mask.contains(required) {
+      self.set_style_mask(required);
+      self.ivars().saved_style.set(Some(curr_mask));
+    }
+  }
+
   /// This is called when the window is exiting fullscreen, whether by the
   /// user clicking on the green fullscreen button or programmatically by
   /// `toggleFullScreen:`
@@ -1169,16 +1182,16 @@ impl WindowDelegate {
 
     match (&old_fullscreen, &fullscreen) {
       (&None, &Some(_)) => unsafe {
-        util::toggle_full_screen_async(self.retain(), old_fullscreen.is_none());
+        util::toggle_full_screen_async(self.retain());
       },
       (&Some(Fullscreen::Borderless(_)), &None) => unsafe {
         // State is restored by `window_did_exit_fullscreen`
-        util::toggle_full_screen_async(self.retain(), old_fullscreen.is_none());
+        util::toggle_full_screen_async(self.retain());
       },
       (&Some(Fullscreen::Exclusive(RootVideoMode { ref video_mode })), &None) => unsafe {
         util::restore_display_mode(video_mode.monitor().inner.native_identifier());
         // Rest of the state is restored by `window_did_exit_fullscreen`
-        util::toggle_full_screen_async(self.retain(), old_fullscreen.is_none());
+        util::toggle_full_screen_async(self.retain());
       },
       (&Some(Fullscreen::Borderless(_)), &Some(Fullscreen::Exclusive(_))) => unsafe {
         // If we're already in fullscreen mode, calling
