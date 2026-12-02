@@ -135,13 +135,35 @@ pub unsafe fn toggle_style_mask(
 ) {
   let current_style_mask = window.styleMask();
   if on {
-    window.setStyleMask(current_style_mask | mask);
+    set_style_mask(window, view, current_style_mask | mask);
   } else {
-    window.setStyleMask(current_style_mask & (!mask));
+    set_style_mask(window, view, current_style_mask & (!mask));
   }
+}
 
-  // If we don't do this, key handling will break. Therefore, never call `setStyleMask` directly!
-  window.makeFirstResponder(Some(view));
+/// Sets the style mask of the window and keeps the keyboard focus.
+///
+/// A change of the style mask can make the window its own first responder.
+/// If we don't fix this, key handling will break. Therefore, never call
+/// `setStyleMask` directly!
+///
+/// The function gives the first responder back to the view that had it before
+/// the change, if that view is still in the window. This can be a child view,
+/// for example a webview. If no such view had it, the function makes `view`
+/// the first responder.
+pub unsafe fn set_style_mask(window: &NSWindow, view: &NSView, mask: NSWindowStyleMask) {
+  let previous_responder = window.firstResponder();
+  window.setStyleMask(mask);
+
+  let previous_view = previous_responder
+    .as_deref()
+    .and_then(|responder| responder.downcast_ref::<NSView>())
+    .filter(|previous_view| {
+      previous_view
+        .window()
+        .is_some_and(|previous_window| std::ptr::eq(&*previous_window, window))
+    });
+  window.makeFirstResponder(Some(previous_view.unwrap_or(view)));
 }
 
 // Window operations and delegate callbacks run on the main thread.

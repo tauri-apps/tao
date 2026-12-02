@@ -573,13 +573,7 @@ impl WindowDelegate {
   }
 
   pub(super) fn set_style_mask(&self, mask: NSWindowStyleMask) {
-    unsafe {
-      self.window().setStyleMask(mask);
-      // Restore keyboard handling after changing the window style.
-      self
-        .window()
-        .makeFirstResponder(Some(&self.ivars().ns_view));
-    }
+    unsafe { util::set_style_mask(self.window(), &self.ivars().ns_view, mask) };
   }
 
   pub fn id(&self) -> Id {
