@@ -2,26 +2,27 @@
 // Copyright 2021-2023 Tauri Programme within The Commons Conservancy
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{collections::VecDeque, fmt, ptr::NonNull};
+use std::{
+  collections::VecDeque,
+  fmt,
+  ptr::{self, NonNull},
+};
 
-use super::ffi::{self, CGRectContainsPoint};
+use super::ffi;
 use crate::{
   dpi::{PhysicalPosition, PhysicalSize},
   monitor::{MonitorHandle as RootMonitorHandle, VideoMode as RootVideoMode},
 };
-use core_foundation::{
-  array::{CFArrayGetCount, CFArrayGetValueAtIndex},
-  base::{CFRelease, TCFType},
-  string::CFString,
-};
-use core_graphics::{
-  display::{CGDirectDisplayID, CGDisplay, CGDisplayBounds},
-  geometry::CGPoint,
-};
 use dispatch2::run_on_main;
 use objc2::rc::Retained;
 use objc2_app_kit::NSScreen;
-use objc2_core_foundation::{CFRetained, CFUUID};
+use objc2_core_foundation::{CFArray, CFRetained, CGPoint, CFUUID};
+use objc2_core_graphics::{
+  CGDirectDisplayID, CGDisplayBounds, CGDisplayCopyAllDisplayModes, CGDisplayMode,
+  CGDisplayModelNumber, CGDisplayPixelsHigh, CGDisplayPixelsWide, CGError, CGGetActiveDisplayList,
+  CGMainDisplayID, CGRectContainsPoint,
+};
+use objc2_core_video::{kCVReturnSuccess, CVDisplayLink, CVTimeFlags};
 use objc2_foundation::{ns_string, MainThreadMarker, NSNumber};
 
 #[derive(Clone)]
@@ -65,26 +66,10 @@ impl std::fmt::Debug for VideoMode {
   }
 }
 
-pub struct NativeDisplayMode(pub ffi::CGDisplayModeRef);
+#[derive(Clone)]
+pub struct NativeDisplayMode(pub CFRetained<CGDisplayMode>);
 
 unsafe impl Send for NativeDisplayMode {}
-
-impl Drop for NativeDisplayMode {
-  fn drop(&mut self) {
-    unsafe {
-      ffi::CGDisplayModeRelease(self.0);
-    }
-  }
-}
-
-impl Clone for NativeDisplayMode {
-  fn clone(&self) -> Self {
-    unsafe {
-      ffi::CGDisplayModeRetain(self.0);
-    }
-    NativeDisplayMode(self.0)
-  }
-}
 
 impl VideoMode {
   // The native configuration belongs to the display ID from which it was enumerated.
@@ -121,8 +106,8 @@ impl VideoMode {
 /// monitor, as retrieved from `CGDisplayCreateUUIDFromDisplayID` (this makes the monitor ID stable,
 /// even across reboots and video mode changes).
 ///
-/// NOTE: I'd be perfectly valid to store `[u8; 16]` in here instead, we only store `CFUUID` to
-/// avoid having to re-create it when we want to fetch the display ID.Ï
+/// NOTE: It would be perfectly valid to store `[u8; 16]` in here instead, we only store `CFUUID` to
+/// avoid having to re-create it when we want to fetch the display ID.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct MonitorHandle(CFRetained<CFUUID>);
 
@@ -143,35 +128,39 @@ impl Ord for MonitorHandle {
 }
 
 pub fn available_monitors() -> VecDeque<MonitorHandle> {
-  if let Ok(displays) = CGDisplay::active_displays() {
-    let mut monitors = VecDeque::with_capacity(displays.len());
-    for display in displays {
-      monitors.push_back(MonitorHandle::new(display).expect("invalid display ID"));
-    }
-    monitors
-  } else {
-    VecDeque::with_capacity(0)
+  let mut count = 0;
+  // Passing a null display buffer queries the number of active displays.
+  let status = unsafe { CGGetActiveDisplayList(0, ptr::null_mut(), &mut count) };
+  if status != CGError::Success || count == 0 {
+    return VecDeque::new();
   }
+
+  let mut displays = vec![0; count as usize];
+  // The display buffer can hold up to count IDs.
+  let status = unsafe { CGGetActiveDisplayList(count, displays.as_mut_ptr(), &mut count) };
+  if status != CGError::Success {
+    return VecDeque::new();
+  }
+
+  displays.truncate(count as usize);
+  displays
+    .into_iter()
+    .filter_map(MonitorHandle::new)
+    .collect()
 }
 
 pub fn primary_monitor() -> MonitorHandle {
-  // TODO: we need migrate to `objc2_core_graphics` to align with winit
-  MonitorHandle::new(CGDisplay::main().id).expect("invalid display ID")
+  MonitorHandle::new(CGMainDisplayID()).expect("invalid display ID")
 }
 
 // `from_point` get a monitor handle which contains the given point.
 pub fn from_point(x: f64, y: f64) -> Option<MonitorHandle> {
-  let displays = CGDisplay::active_displays().ok()?;
   let point = CGPoint::new(x, y);
-  unsafe {
-    for display_id in displays {
-      let bound = CGDisplayBounds(display_id);
-      if CGRectContainsPoint(bound, point) > 0 {
-        return MonitorHandle::new(display_id);
-      }
-    }
-  }
-  None
+  available_monitors().into_iter().find(|monitor| {
+    monitor
+      .display_id()
+      .is_some_and(|id| CGRectContainsPoint(CGDisplayBounds(id), point))
+  })
 }
 
 impl fmt::Debug for MonitorHandle {
@@ -228,8 +217,8 @@ impl MonitorHandle {
   }
 
   pub fn name(&self) -> Option<String> {
-    let screen_num = CGDisplay::new(self.display_id()?).model_number();
-    Some(format!("Monitor #{}", screen_num))
+    let screen_num = CGDisplayModelNumber(self.display_id()?);
+    Some(format!("Monitor #{screen_num}"))
   }
 
   #[inline]
@@ -241,9 +230,8 @@ impl MonitorHandle {
     let Some(display_id) = self.display_id() else {
       return PhysicalSize::new(0, 0);
     };
-    let display = CGDisplay::new(display_id);
-    let height = display.pixels_high();
-    let width = display.pixels_wide();
+    let height = CGDisplayPixelsHigh(display_id);
+    let width = CGDisplayPixelsWide(display_id);
     PhysicalSize::from_logical::<_, f64>((width as f64, height as f64), self.scale_factor())
   }
 
@@ -252,7 +240,7 @@ impl MonitorHandle {
     let Some(display_id) = self.display_id() else {
       return PhysicalPosition::new(0, 0);
     };
-    let bounds = unsafe { CGDisplayBounds(display_id) };
+    let bounds = CGDisplayBounds(display_id);
     PhysicalPosition::from_logical::<_, f64>(
       (bounds.origin.x as f64, bounds.origin.y as f64),
       self.scale_factor(),
@@ -276,6 +264,7 @@ impl MonitorHandle {
       .flatten()
   }
 
+  #[allow(deprecated)]
   fn video_modes_for_display(
     &self,
     display_id: CGDirectDisplayID,
@@ -283,74 +272,63 @@ impl MonitorHandle {
     let cv_refresh_rate = unsafe {
       let mut display_link = std::ptr::null_mut();
       assert_eq!(
-        ffi::CVDisplayLinkCreateWithCGDisplay(display_id, &mut display_link),
-        ffi::kCVReturnSuccess
+        CVDisplayLink::create_with_cg_display(display_id, NonNull::from(&mut display_link)),
+        kCVReturnSuccess
       );
-      let time = ffi::CVDisplayLinkGetNominalOutputVideoRefreshPeriod(display_link);
-      ffi::CVDisplayLinkRelease(display_link);
+      let display_link = CFRetained::from_raw(NonNull::new(display_link).unwrap());
+      let time = display_link.nominal_output_video_refresh_period();
 
       // This value is indefinite if an invalid display link was specified
-      assert!(time.flags & ffi::kCVTimeIsIndefinite == 0);
+      assert!(time.flags & CVTimeFlags::IsIndefinite.0 == 0);
 
-      time.time_scale as i64 / time.time_value
+      time.timeScale as i64 / time.timeValue
     };
 
     let monitor = self.clone();
 
-    unsafe {
-      let modes = {
-        let array = ffi::CGDisplayCopyAllDisplayModes(display_id, std::ptr::null());
-        assert!(!array.is_null(), "failed to get list of display modes");
-        let array_count = CFArrayGetCount(array);
-        let modes: Vec<_> = (0..array_count)
-          .map(move |i| {
-            let mode = CFArrayGetValueAtIndex(array, i) as *mut _;
-            ffi::CGDisplayModeRetain(mode);
-            mode
-          })
-          .collect();
-        CFRelease(array as *const _);
-        modes
+    let modes = unsafe { CGDisplayCopyAllDisplayModes(display_id, None) }
+      .expect("failed to get list of display modes");
+    // Core Graphics documents the array elements as CGDisplayMode objects.
+    let modes = unsafe { CFRetained::cast_unchecked::<CFArray<CGDisplayMode>>(modes) };
+
+    modes.into_iter().map(move |mode| {
+      let cg_refresh_rate = CGDisplayMode::refresh_rate(Some(&mode)).round() as i64;
+
+      // CGDisplayModeGetRefreshRate returns 0.0 for any display that
+      // isn't a CRT
+      let refresh_rate = if cg_refresh_rate > 0 {
+        cg_refresh_rate
+      } else {
+        cv_refresh_rate
       };
 
-      modes.into_iter().map(move |mode| {
-        let cg_refresh_rate = ffi::CGDisplayModeGetRefreshRate(mode).round() as i64;
+      let pixel_encoding = CGDisplayMode::pixel_encoding(Some(&mode))
+        .unwrap()
+        .to_string();
+      let bit_depth = if pixel_encoding.eq_ignore_ascii_case(ffi::IO32BitDirectPixels) {
+        32
+      } else if pixel_encoding.eq_ignore_ascii_case(ffi::IO16BitDirectPixels) {
+        16
+      } else if pixel_encoding.eq_ignore_ascii_case(ffi::kIO30BitDirectPixels) {
+        30
+      } else {
+        unimplemented!()
+      };
 
-        // CGDisplayModeGetRefreshRate returns 0.0 for any display that
-        // isn't a CRT
-        let refresh_rate = if cg_refresh_rate > 0 {
-          cg_refresh_rate
-        } else {
-          cv_refresh_rate
-        };
+      let video_mode = VideoMode {
+        size: (
+          CGDisplayMode::pixel_width(Some(&mode)) as u32,
+          CGDisplayMode::pixel_height(Some(&mode)) as u32,
+        ),
+        refresh_rate: refresh_rate as u16,
+        bit_depth,
+        monitor: monitor.clone(),
+        native_mode: NativeDisplayMode(mode),
+        display_id,
+      };
 
-        let pixel_encoding =
-          CFString::wrap_under_create_rule(ffi::CGDisplayModeCopyPixelEncoding(mode)).to_string();
-        let bit_depth = if pixel_encoding.eq_ignore_ascii_case(ffi::IO32BitDirectPixels) {
-          32
-        } else if pixel_encoding.eq_ignore_ascii_case(ffi::IO16BitDirectPixels) {
-          16
-        } else if pixel_encoding.eq_ignore_ascii_case(ffi::kIO30BitDirectPixels) {
-          30
-        } else {
-          unimplemented!()
-        };
-
-        let video_mode = VideoMode {
-          size: (
-            ffi::CGDisplayModeGetPixelWidth(mode) as u32,
-            ffi::CGDisplayModeGetPixelHeight(mode) as u32,
-          ),
-          refresh_rate: refresh_rate as u16,
-          bit_depth,
-          monitor: monitor.clone(),
-          native_mode: NativeDisplayMode(mode),
-          display_id,
-        };
-
-        RootVideoMode { video_mode }
-      })
-    }
+      RootVideoMode { video_mode }
+    })
   }
 
   pub(crate) fn ns_screen(&self, mtm: MainThreadMarker) -> Option<Retained<NSScreen>> {
