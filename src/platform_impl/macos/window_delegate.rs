@@ -945,6 +945,12 @@ impl WindowDelegate {
   /// temporarily. `restore_state_from_fullscreen` restores the previous mask
   /// when the window exits fullscreen.
   pub(super) fn prepare_to_enter_native_fullscreen(&self) {
+    // Simple fullscreen keeps the original mask in `saved_style`, and
+    // `set_fullscreen` does nothing in that mode. Do not change the mask, so
+    // that AppKit ignores `toggleFullScreen:` as before.
+    if self.ivars().is_simple_fullscreen.get() {
+      return;
+    }
     let curr_mask = unsafe { self.window().styleMask() };
     let required = NSWindowStyleMask::Titled | NSWindowStyleMask::Resizable;
     if !curr_mask.contains(NSWindowStyleMask::FullScreen) && !curr_mask.contains(required) {
