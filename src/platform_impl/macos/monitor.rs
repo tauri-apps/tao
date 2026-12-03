@@ -338,6 +338,8 @@ impl MonitorHandle {
       if let Some(other) = Self::new(display_id) {
         uuid == other.uuid()
       } else {
+        // Display ID was just fetched from live NSScreen, but can still result in `None`
+        // with certain Thunderbolt docked monitors.
         warn!("comparing against screen with invalid display ID {display_id}");
         false
       }
