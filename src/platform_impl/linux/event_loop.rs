@@ -947,7 +947,7 @@ impl<T: 'static> EventLoop<T> {
                 };
 
                 let rgba = background_color
-                  .map(|(r, g, b, a)| (r as f64, g as f64, b as f64, a as f64 / 255.0))
+                  .map(rgba_to_cairo)
                   .unwrap_or((0., 0., 0., 0.));
 
                 let rect = window
@@ -1376,5 +1376,31 @@ impl ResizeDirection {
       ResizeDirection::SouthWest => WindowEdge::SouthWest,
       ResizeDirection::West => WindowEdge::West,
     }
+  }
+}
+
+/// Converts an RGBA color with 0–255 channels to the 0.0–1.0 channels cairo expects.
+fn rgba_to_cairo((r, g, b, a): crate::window::RGBA) -> (f64, f64, f64, f64) {
+  (
+    r as f64 / 255.0,
+    g as f64 / 255.0,
+    b as f64 / 255.0,
+    a as f64 / 255.0,
+  )
+}
+
+#[cfg(test)]
+mod tests {
+  use super::rgba_to_cairo;
+
+  #[test]
+  fn rgba_to_cairo_scales_every_channel() {
+    let (r, g, b, a) = rgba_to_cairo((16, 20, 27, 255));
+    assert!((r - 16.0 / 255.0).abs() < f64::EPSILON);
+    assert!((g - 20.0 / 255.0).abs() < f64::EPSILON);
+    assert!((b - 27.0 / 255.0).abs() < f64::EPSILON);
+    assert!((a - 1.0).abs() < f64::EPSILON);
+    assert_eq!(rgba_to_cairo((0, 0, 0, 0)), (0.0, 0.0, 0.0, 0.0));
+    assert_eq!(rgba_to_cairo((255, 255, 255, 255)), (1.0, 1.0, 1.0, 1.0));
   }
 }
