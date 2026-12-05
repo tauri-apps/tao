@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.38.1]
+
+- [`636062bb`](https://github.com/tauri-apps/tao/commit/636062bb7d5dd4fc49b985f5c1abca2280c5fde4) ([#1468](https://github.com/tauri-apps/tao/pull/1468) by [@sarankumar1325](https://github.com/tauri-apps/tao/../../sarankumar1325)) On Linux, the background color of a transparent window is drawn with the right color. The red, green and blue channels were passed to cairo as 0–255 instead of 0.0–1.0, so any non-black color was drawn as white.
+- [`b92d8aec`](https://github.com/tauri-apps/tao/commit/b92d8aec50202cb6d776d42844bf05d5c5bbdfac) ([#1443](https://github.com/tauri-apps/tao/pull/1443) by [@sarankumar1325](https://github.com/tauri-apps/tao/../../sarankumar1325)) On Linux, a theme set with `Window::set_theme`, `EventLoopWindowTarget::set_theme` or `WindowBuilder::with_theme` is no longer overridden when the system color scheme changes. Setting `None` follows the system again.
+- [`53210d2b`](https://github.com/tauri-apps/tao/commit/53210d2bbe266d647ea16af82392e86733e23fe5) ([#1458](https://github.com/tauri-apps/tao/pull/1458) by [@MattFor](https://github.com/tauri-apps/tao/../../MattFor)) On Linux, `ControlFlow::WaitUntil` now wakes the event loop at the requested time. Before, the loop slept until the next GTK event arrived, which could be seconds after the deadline or never.
+- [`d65ff15b`](https://github.com/tauri-apps/tao/commit/d65ff15bdc53f4a2cda9e9fe41948e1347796775) ([#1419](https://github.com/tauri-apps/tao/pull/1419) by [@armadavalor](https://github.com/tauri-apps/tao/../../armadavalor)) On Windows, keep the cached minimized state in sync when the window is minimized or restored without `WM_SYSCOMMAND` (e.g. `ShowWindow` from another process or Win+D). A stale state made later calls such as `set_resizable` and `set_decorations` silently do nothing.
+
 ## [0.38.0]
 
 - [`81d63857`](https://github.com/tauri-apps/tao/commit/81d638576b2e5f3de3d3631460ba85cb51187180) ([#1444](https://github.com/tauri-apps/tao/pull/1444) by [@lucasfernog](https://github.com/tauri-apps/tao/../../lucasfernog)) On Android, added `Event::ActivityRequested`, emitted when the system creates an activity that is not attached to a window, for instance when the app is launched again while a foreground service kept its process alive. Added `WindowBuilderExtAndroid::with_activity_id` to attach a window to that activity.
