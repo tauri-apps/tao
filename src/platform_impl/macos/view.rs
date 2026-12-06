@@ -843,8 +843,24 @@ define_class!(
     }
 
     #[unsafe(method(doCommandBySelector:))]
-    fn do_command_by_selector(&self, _command: Sel) {
+    fn do_command_by_selector(&self, command: Sel) {
       trace!("Triggered `doCommandBySelector`");
+
+      // Commands that a focused subview (e.g. a child webview) didn't handle come up the
+      // responder chain through this view. Pass them on to our next responder rather than
+      // to `super`, so they don't reach this view's own handlers like `cancelOperation:`.
+      // Commands sent while this view is the first responder are still dropped, since
+      // forwarding those makes AppKit beep on key presses.
+      let is_first_responder = (**self)
+        .window()
+        .and_then(|window| window.firstResponder())
+        .is_some_and(|first_responder| *first_responder == ***self);
+      if !is_first_responder {
+        if let Some(next_responder) = unsafe { self.nextResponder() } {
+          let _: () = unsafe { msg_send![&next_responder, doCommandBySelector: command] };
+        }
+      }
+
       // TODO: (Artur) all these inputs seem to trigger a key event with the correct text
       // content so this is not needed anymore, it seems.
 
