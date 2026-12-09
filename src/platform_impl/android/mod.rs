@@ -15,12 +15,11 @@ use ndk::{
   configuration::Configuration,
   looper::{ForeignLooper, Poll, ThreadLooper},
 };
-use once_cell::sync::Lazy;
 use std::{
   collections::{HashSet, VecDeque},
   error::Error,
   fmt,
-  sync::RwLock,
+  sync::{LazyLock, RwLock},
   time::{Duration, Instant},
 };
 
@@ -123,7 +122,8 @@ macro_rules! jni_call_method {
 pub mod ndk_glue;
 use ndk_glue::{ActivityId, Event, Rect, WindowEvent};
 
-static CONFIG: Lazy<RwLock<Configuration>> = Lazy::new(|| RwLock::new(Configuration::new()));
+static CONFIG: LazyLock<RwLock<Configuration>> =
+  LazyLock::new(|| RwLock::new(Configuration::new()));
 
 #[derive(Debug)]
 pub enum OsError {
@@ -144,19 +144,20 @@ impl std::fmt::Display for OsError {
 enum EventSource {
   Callback,
   InputQueue,
-  User,
+  /// Any other events, we need to treat them as if they're coming from [`EventLoopProxy::send_event`]/`ALooper_wake`
+  ///
+  /// See https://developer.android.com/ndk/reference/group/looper#alooper_pollonce
+  Others,
 }
 
-fn poll(poll: Poll) -> Option<EventSource> {
+fn poll(poll: Poll) -> EventSource {
   match poll {
     Poll::Event { ident, .. } => match ident {
-      ndk_glue::NDK_GLUE_LOOPER_EVENT_PIPE_IDENT => Some(EventSource::Callback),
-      ndk_glue::NDK_GLUE_LOOPER_INPUT_QUEUE_IDENT => Some(EventSource::InputQueue),
-      _ => unreachable!(),
+      ndk_glue::NDK_GLUE_LOOPER_EVENT_PIPE_IDENT => EventSource::Callback,
+      ndk_glue::NDK_GLUE_LOOPER_INPUT_QUEUE_IDENT => EventSource::InputQueue,
+      _ => EventSource::Others,
     },
-    Poll::Timeout => None,
-    Poll::Wake => Some(EventSource::User),
-    Poll::Callback => unreachable!(),
+    _ => EventSource::Others,
   }
 }
 
@@ -222,214 +223,234 @@ impl<T: 'static> EventLoop<T> {
       let mut redraw_window_id = None;
       let mut resized_window_id = None;
 
-      match self.first_event.take() {
-        Some(EventSource::Callback) => match ndk_glue::poll_events().unwrap() {
-          Event::Resume { id: window_id } => {
-            self.call_event_handler(
-              event_handler,
-              control_flow,
-              event::Event::WindowEvent {
-                window_id,
-                event: event::WindowEvent::Resumed,
-              },
-            );
-          }
-          Event::WindowEvent {
-            id: window_id,
-            event,
-          } => match event {
-            WindowEvent::Resized => resized_window_id = Some(window_id),
-            WindowEvent::RedrawNeeded => redraw_window_id = Some(window_id),
-            WindowEvent::Started => {
-              self.running.insert(window_id);
+      if let Some(event) = self.first_event.take() {
+        match event {
+          EventSource::Callback => match ndk_glue::poll_events().unwrap() {
+            Event::Resume { id: window_id } => {
               self.call_event_handler(
                 event_handler,
                 control_flow,
                 event::Event::WindowEvent {
                   window_id,
-                  event: event::WindowEvent::Started,
+                  event: event::WindowEvent::Resumed,
                 },
               );
             }
-            WindowEvent::Focused(focused) => {
+            Event::WindowEvent {
+              id: window_id,
+              event,
+            } => match event {
+              WindowEvent::Resized => resized_window_id = Some(window_id),
+              WindowEvent::RedrawNeeded => redraw_window_id = Some(window_id),
+              WindowEvent::Started => {
+                self.running.insert(window_id);
+                self.call_event_handler(
+                  event_handler,
+                  control_flow,
+                  event::Event::WindowEvent {
+                    window_id,
+                    event: event::WindowEvent::Started,
+                  },
+                );
+              }
+              WindowEvent::Focused(focused) => {
+                self.call_event_handler(
+                  event_handler,
+                  control_flow,
+                  event::Event::WindowEvent {
+                    window_id,
+                    event: event::WindowEvent::Focused(focused),
+                  },
+                );
+              }
+              WindowEvent::Stopped => {
+                self.running.remove(&window_id);
+                self.call_event_handler(
+                  event_handler,
+                  control_flow,
+                  event::Event::WindowEvent {
+                    window_id,
+                    event: event::WindowEvent::Stopped,
+                  },
+                );
+              }
+              WindowEvent::Destroyed => {
+                self.running.remove(&window_id);
+                self.call_event_handler(
+                  event_handler,
+                  control_flow,
+                  event::Event::WindowEvent {
+                    window_id,
+                    event: event::WindowEvent::Destroyed,
+                  },
+                );
+              }
+              _ => {}
+            },
+            Event::Pause { id: window_id } => {
               self.call_event_handler(
                 event_handler,
                 control_flow,
                 event::Event::WindowEvent {
                   window_id,
-                  event: event::WindowEvent::Focused(focused),
+                  event: event::WindowEvent::Suspended,
                 },
               );
             }
-            WindowEvent::Stopped => {
-              self.running.remove(&window_id);
-              self.call_event_handler(
-                event_handler,
-                control_flow,
-                event::Event::WindowEvent {
-                  window_id,
-                  event: event::WindowEvent::Stopped,
-                },
-              );
-            }
-            WindowEvent::Destroyed => {
-              self.running.remove(&window_id);
-              self.call_event_handler(
-                event_handler,
-                control_flow,
-                event::Event::WindowEvent {
-                  window_id,
-                  event: event::WindowEvent::Destroyed,
-                },
-              );
-            }
-            _ => {}
-          },
-          Event::Pause { id: window_id } => {
-            self.call_event_handler(
-              event_handler,
-              control_flow,
-              event::Event::WindowEvent {
-                window_id,
-                event: event::WindowEvent::Suspended,
-              },
-            );
-          }
-          Event::Opened => {
-            let urls = ndk_glue::take_intent_urls();
-            if !urls.is_empty() {
-              self.call_event_handler(event_handler, control_flow, event::Event::Opened { urls });
-            }
-          }
-          //Event::ConfigChanged => {
-          // #[allow(deprecated)] // TODO: use ndk-context instead
-          // let am = ndk_glue::native_activity().asset_manager();
-          // let config = Configuration::from_asset_manager(&am);
-          // let old_scale_factor = MonitorHandle.scale_factor();
-          // *CONFIG.write().unwrap() = config;
-          // let scale_factor = MonitorHandle.scale_factor();
-          // if (scale_factor - old_scale_factor).abs() < f64::EPSILON {
-          //   let mut size = MonitorHandle.size();
-          //   let event = event::Event::WindowEvent {
-          //     window_id: window::WindowId(WindowId),
-          //     event: event::WindowEvent::ScaleFactorChanged {
-          //       new_inner_size: &mut size,
-          //       scale_factor,
-          //     },
-          //   };
-          //   self.call_event_handler(event_handler, control_flow, event);
-          // }
-          //}
-          _ => {}
-        },
-
-        Some(EventSource::InputQueue) => {
-          /*
-            if let Some(input_queue) = ndk_glue::input_queue().as_ref() {
-              while let Ok(Some(event)) = input_queue.event() {
-                if let Some(event) = input_queue.pre_dispatch(event) {
-                  let mut handled = true;
-                  let window_id = window::WindowId(WindowId);
-                  let device_id = event::DeviceId(DeviceId);
-                  match &event {
-                    InputEvent::MotionEvent(motion_event) => {
-                      let phase = match motion_event.action() {
-                        MotionAction::Down | MotionAction::PointerDown => {
-                          Some(event::TouchPhase::Started)
-                        }
-                        MotionAction::Up | MotionAction::PointerUp => Some(event::TouchPhase::Ended),
-                        MotionAction::Move => Some(event::TouchPhase::Moved),
-                        MotionAction::Cancel => Some(event::TouchPhase::Cancelled),
-                        _ => {
-                          handled = false;
-                          None // TODO mouse events
-                        }
-                      };
-                      if let Some(phase) = phase {
-                        let pointers: Box<dyn Iterator<Item = ndk::event::Pointer<'_>>> = match phase
-                        {
-                          event::TouchPhase::Started | event::TouchPhase::Ended => {
-                            Box::new(std::iter::once(
-                              motion_event.pointer_at_index(motion_event.pointer_index()),
-                            ))
-                          }
-                          event::TouchPhase::Moved | event::TouchPhase::Cancelled => {
-                            Box::new(motion_event.pointers())
-                          }
-                        };
-
-                        for pointer in pointers {
-                          let location = PhysicalPosition {
-                            x: pointer.x() as _,
-                            y: pointer.y() as _,
-                          };
-                          let event = event::Event::WindowEvent {
-                            window_id,
-                            event: event::WindowEvent::Touch(event::Touch {
-                              device_id,
-                              phase,
-                              location,
-                              id: pointer.pointer_id() as u64,
-                              force: None,
-                            }),
-                          };
-                          self.call_event_handler(
-                            event_handler,
-                            control_flow,
-                            event
-                          );
-                        }
-                      }
-                    }
-                    InputEvent::KeyEvent(key) => {
-                      let state = match key.action() {
-                        KeyAction::Down => event::ElementState::Pressed,
-                        KeyAction::Up => event::ElementState::Released,
-                        _ => event::ElementState::Released,
-                      };
-
-                      let keycode = key.key_code();
-                      let native = NativeKeyCode::Android(keycode.into());
-                      let physical_key = KeyCode::Unidentified(native);
-                      let logical_key = keycode_to_logical(keycode, native);
-                      // TODO: maybe use getUnicodeChar to get the logical key
-
-                      let event = event::Event::WindowEvent {
-                        window_id,
-                        event: event::WindowEvent::KeyboardInput {
-                          device_id,
-                          event: event::KeyEvent {
-                            state,
-                            physical_key,
-                            logical_key,
-                            location: keycode_to_location(keycode),
-                            repeat: key.repeat_count() > 0,
-                            text: None,
-                            platform_specific: KeyEventExtra {},
-                          },
-                          is_synthetic: false,
-                        },
-                      };
-                      self.call_event_handler(
-                        event_handler,
-                        control_flow,
-                        event,
-                      );
-                    }
-                    _ => {}
-                  };
-                  input_queue.finish_event(event, handled);
-                }
+            Event::ActivityRequested { id: window_id } => {
+              let activity_id = window_id.0 .0;
+              // the activity might have been destroyed or claimed by a window in the meantime
+              if let Some(activity_name) = ndk_glue::available_activity_name(activity_id) {
+                self.call_event_handler(
+                  event_handler,
+                  control_flow,
+                  event::Event::ActivityRequested {
+                    activity_id,
+                    activity_name,
+                  },
+                );
               }
             }
-          */
-        }
-        Some(EventSource::User) => {
-          while let Ok(event) = self.receiver.try_recv() {
-            self.call_event_handler(event_handler, control_flow, event::Event::UserEvent(event));
+            Event::Opened => {
+              let urls = ndk_glue::take_intent_urls();
+              if !urls.is_empty() {
+                self.call_event_handler(event_handler, control_flow, event::Event::Opened { urls });
+              }
+            }
+            //Event::ConfigChanged => {
+            // #[allow(deprecated)] // TODO: use ndk-context instead
+            // let am = ndk_glue::native_activity().asset_manager();
+            // let config = Configuration::from_asset_manager(&am);
+            // let old_scale_factor = MonitorHandle.scale_factor();
+            // *CONFIG.write().unwrap() = config;
+            // let scale_factor = MonitorHandle.scale_factor();
+            // if (scale_factor - old_scale_factor).abs() < f64::EPSILON {
+            //   let mut size = MonitorHandle.size();
+            //   let event = event::Event::WindowEvent {
+            //     window_id: window::WindowId(WindowId),
+            //     event: event::WindowEvent::ScaleFactorChanged {
+            //       new_inner_size: &mut size,
+            //       scale_factor,
+            //     },
+            //   };
+            //   self.call_event_handler(event_handler, control_flow, event);
+            // }
+            //}
+            _ => {}
+          },
+
+          EventSource::InputQueue => {
+            /*
+              if let Some(input_queue) = ndk_glue::input_queue().as_ref() {
+                while let Ok(Some(event)) = input_queue.event() {
+                  if let Some(event) = input_queue.pre_dispatch(event) {
+                    let mut handled = true;
+                    let window_id = window::WindowId(WindowId);
+                    let device_id = event::DeviceId(DeviceId);
+                    match &event {
+                      InputEvent::MotionEvent(motion_event) => {
+                        let phase = match motion_event.action() {
+                          MotionAction::Down | MotionAction::PointerDown => {
+                            Some(event::TouchPhase::Started)
+                          }
+                          MotionAction::Up | MotionAction::PointerUp => Some(event::TouchPhase::Ended),
+                          MotionAction::Move => Some(event::TouchPhase::Moved),
+                          MotionAction::Cancel => Some(event::TouchPhase::Cancelled),
+                          _ => {
+                            handled = false;
+                            None // TODO mouse events
+                          }
+                        };
+                        if let Some(phase) = phase {
+                          let pointers: Box<dyn Iterator<Item = ndk::event::Pointer<'_>>> = match phase
+                          {
+                            event::TouchPhase::Started | event::TouchPhase::Ended => {
+                              Box::new(std::iter::once(
+                                motion_event.pointer_at_index(motion_event.pointer_index()),
+                              ))
+                            }
+                            event::TouchPhase::Moved | event::TouchPhase::Cancelled => {
+                              Box::new(motion_event.pointers())
+                            }
+                          };
+
+                          for pointer in pointers {
+                            let location = PhysicalPosition {
+                              x: pointer.x() as _,
+                              y: pointer.y() as _,
+                            };
+                            let event = event::Event::WindowEvent {
+                              window_id,
+                              event: event::WindowEvent::Touch(event::Touch {
+                                device_id,
+                                phase,
+                                location,
+                                id: pointer.pointer_id() as u64,
+                                force: None,
+                              }),
+                            };
+                            self.call_event_handler(
+                              event_handler,
+                              control_flow,
+                              event
+                            );
+                          }
+                        }
+                      }
+                      InputEvent::KeyEvent(key) => {
+                        let state = match key.action() {
+                          KeyAction::Down => event::ElementState::Pressed,
+                          KeyAction::Up => event::ElementState::Released,
+                          _ => event::ElementState::Released,
+                        };
+
+                        let keycode = key.key_code();
+                        let native = NativeKeyCode::Android(keycode.into());
+                        let physical_key = KeyCode::Unidentified(native);
+                        let logical_key = keycode_to_logical(keycode, native);
+                        // TODO: maybe use getUnicodeChar to get the logical key
+
+                        let event = event::Event::WindowEvent {
+                          window_id,
+                          event: event::WindowEvent::KeyboardInput {
+                            device_id,
+                            event: event::KeyEvent {
+                              state,
+                              physical_key,
+                              logical_key,
+                              location: keycode_to_location(keycode),
+                              repeat: key.repeat_count() > 0,
+                              text: None,
+                              platform_specific: KeyEventExtra {},
+                            },
+                            is_synthetic: false,
+                          },
+                        };
+                        self.call_event_handler(
+                          event_handler,
+                          control_flow,
+                          event,
+                        );
+                      }
+                      _ => {}
+                    };
+                    input_queue.finish_event(event, handled);
+                  }
+                }
+              }
+            */
           }
+          _ => {}
         }
-        None => {}
+
+        // We need to treat every event as if they were from [`EventLoopProxy::send_event`]
+        //
+        // > All return values may also imply ALOOPER_POLL_WAKE. If you call this in a loop,
+        // > you must treat all return values as if they also indicated ALOOPER_POLL_WAKE.
+        // > https://developer.android.com/ndk/reference/group/looper#alooper_pollonce
+        while let Ok(event) = self.receiver.try_recv() {
+          self.call_event_handler(event_handler, control_flow, event::Event::UserEvent(event));
+        }
       }
 
       self.call_event_handler(event_handler, control_flow, event::Event::MainEventsCleared);
@@ -460,7 +481,9 @@ impl<T: 'static> EventLoop<T> {
 
       match *control_flow {
         ControlFlow::ExitWithCode(code) => {
-          self.first_event = poll(self.looper.poll_once_timeout(Duration::ZERO).unwrap());
+          self
+            .first_event
+            .replace(poll(self.looper.poll_once_timeout(Duration::ZERO).unwrap()));
           self.start_cause = event::StartCause::WaitCancelled {
             start: Instant::now(),
             requested_resume: None,
@@ -471,11 +494,15 @@ impl<T: 'static> EventLoop<T> {
           return code;
         }
         ControlFlow::Poll => {
-          self.first_event = poll(self.looper.poll_all_timeout(Duration::ZERO).unwrap());
+          self
+            .first_event
+            .replace(poll(self.looper.poll_once_timeout(Duration::ZERO).unwrap()));
           self.start_cause = event::StartCause::Poll;
         }
         ControlFlow::Wait => {
-          self.first_event = poll(self.looper.poll_all().unwrap());
+          self
+            .first_event
+            .replace(poll(self.looper.poll_once().unwrap()));
           self.start_cause = event::StartCause::WaitCancelled {
             start: Instant::now(),
             requested_resume: None,
@@ -488,7 +515,9 @@ impl<T: 'static> EventLoop<T> {
           } else {
             instant - start
           };
-          self.first_event = poll(self.looper.poll_all_timeout(duration).unwrap());
+          self
+            .first_event
+            .replace(poll(self.looper.poll_once_timeout(duration).unwrap()));
           self.start_cause = if self.first_event.is_some() {
             event::StartCause::WaitCancelled {
               start,
@@ -632,6 +661,13 @@ pub struct Window {
   activity_name: String,
 }
 
+impl Drop for Window {
+  fn drop(&mut self) {
+    // the activity can be claimed by a new window
+    ndk_glue::release_activity(self.activity_id);
+  }
+}
+
 impl Window {
   pub fn new<T: 'static>(
     _el: &EventLoopWindowTarget<T>,
@@ -640,8 +676,13 @@ impl Window {
   ) -> Result<Self, error::OsError> {
     // FIXME this ignores requested window attributes
 
-    let (activity_id, activity_name) = match pl_attrs.activity_name {
-      Some(activity_name) => {
+    let (activity_id, activity_name) = match (pl_attrs.activity_id, pl_attrs.activity_name) {
+      (Some(activity_id), _) => {
+        let ctx = ndk_glue::claim_activity(activity_id)
+          .ok_or_else(|| os_error!(OsError::NoAvailableActivity))?;
+        (activity_id, ctx.activity_name)
+      }
+      (None, Some(activity_name)) => {
         let ctx = if let Some(created_by_activity_name) = pl_attrs.created_by_activity_name {
           ndk_glue::CONTEXTS
             .lock()
@@ -656,10 +697,11 @@ impl Window {
         let activity_id = ctx
           .create_activity(&activity_name)
           .map_err(|error| os_error!(OsError::JniCallError(error)))?;
+        ndk_glue::claim_activity(activity_id);
         (activity_id, activity_name)
       }
-      None => ndk_glue::next_available_activity()
-        .map(|(activity_id, ctx)| (activity_id, ctx.activity_name.clone()))
+      (None, None) => ndk_glue::take_next_available_activity()
+        .map(|(activity_id, ctx)| (activity_id, ctx.activity_name))
         .ok_or_else(|| os_error!(OsError::NoAvailableActivity))?,
     };
     Ok(Self {
