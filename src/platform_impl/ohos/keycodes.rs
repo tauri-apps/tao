@@ -1,3 +1,6 @@
+// Copyright 2021-2025 Tauri Programme within The Commons Conservancy
+// SPDX-License-Identifier: Apache-2.0
+
 use openharmony_ability::xcomponent::KeyCode as Keycode;
 
 use crate::keyboard::{Key, KeyLocation, NativeKeyCode};
