@@ -859,7 +859,12 @@ impl Window {
   ///
   /// ## Platform-specific
   ///
+  /// - **macOS:** A window built with [`WindowBuilderExtMacOS::with_nonactivating_panel`] becomes
+  ///   the key window without activating the application.
   /// - **iOS / Android:** Unsupported.
+  ///
+  /// [`WindowBuilderExtMacOS::with_nonactivating_panel`]: crate::platform::macos::WindowBuilderExtMacOS::with_nonactivating_panel
+  #[allow(rustdoc::broken_intra_doc_links)]
   #[inline]
   pub fn set_focus(&self) {
     self.window.set_focus()
