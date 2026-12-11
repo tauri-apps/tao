@@ -217,6 +217,29 @@ pub trait WindowBuilderExtMacOS {
   ///
   /// [tabbing identifier]: <https://developer.apple.com/documentation/appkit/nswindow/1644704-tabbingidentifier>
   fn with_tabbing_identifier(self, identifier: &str) -> WindowBuilder;
+  /// Creates the window as a nonactivating panel: an [`NSPanel`] with the
+  /// [`NonactivatingPanel`] style. Clicking the window or making it the key window does not
+  /// activate the application, so the application the user is in stays active.
+  /// This suits palettes, launchers, HUDs and other windows used over another application.
+  ///
+  /// The window otherwise behaves like any other window, with these differences:
+  ///
+  /// - It can become the key window and receive keyboard input, but never the main window.
+  ///   Use [`WindowBuilder::with_focusable`] to keep it from becoming the key window too.
+  ///   Once the panel has been the key window, clicking it makes it the key window again
+  ///   even after [`Window::set_focusable`]`(false)`, until it is hidden and shown again.
+  /// - [`Window::set_focus`] makes it the key window without activating the application.
+  /// - Unlike a default `NSPanel`, it doesn't hide when the application stops being active.
+  /// - It doesn't float above other windows: use [`WindowBuilder::with_always_on_top`].
+  ///
+  /// Other `NSPanel` properties, such as `becomesKeyOnlyIfNeeded` or `worksWhenModal`,
+  /// can be set on the window returned by [`WindowExtMacOS::ns_window`].
+  ///
+  /// The default is `false`.
+  ///
+  /// [`NSPanel`]: <https://developer.apple.com/documentation/appkit/nspanel>
+  /// [`NonactivatingPanel`]: <https://developer.apple.com/documentation/appkit/nswindow/stylemask-swift.struct/nonactivatingpanel>
+  fn with_nonactivating_panel(self, nonactivating_panel: bool) -> WindowBuilder;
 }
 
 impl WindowBuilderExtMacOS for WindowBuilder {
@@ -301,6 +324,12 @@ impl WindowBuilderExtMacOS for WindowBuilder {
       .platform_specific
       .tabbing_identifier
       .replace(tabbing_identifier.into());
+    self
+  }
+
+  #[inline]
+  fn with_nonactivating_panel(mut self, nonactivating_panel: bool) -> WindowBuilder {
+    self.platform_specific.nonactivating_panel = nonactivating_panel;
     self
   }
 }
@@ -452,5 +481,22 @@ impl<T> EventLoopWindowTargetExtMacOS for EventLoopWindowTarget<T> {
 
   fn set_badge_label(&self, label: Option<String>) {
     set_badge_label(label);
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::WindowBuilderExtMacOS;
+  use crate::window::WindowBuilder;
+
+  #[test]
+  fn nonactivating_panel_is_opt_in() {
+    assert!(!WindowBuilder::new().platform_specific.nonactivating_panel);
+
+    let builder = WindowBuilder::new().with_nonactivating_panel(true);
+    assert!(builder.platform_specific.nonactivating_panel);
+
+    let builder = builder.with_nonactivating_panel(false);
+    assert!(!builder.platform_specific.nonactivating_panel);
   }
 }

@@ -23,7 +23,7 @@ use objc2::{
   DefinedClass, MainThreadOnly,
 };
 use objc2_app_kit::{
-  NSEvent, NSEventType, NSResponder, NSWindow, NSWindowButton, NSWindowStyleMask,
+  NSEvent, NSEventType, NSPanel, NSResponder, NSWindow, NSWindowButton, NSWindowStyleMask,
 };
 use objc2_foundation::{MainThreadMarker, NSObject};
 use std::{cell::Cell, collections::VecDeque, os::raw::c_void};
@@ -62,10 +62,8 @@ define_class!(
     fn set_style_mask(&self, mask: NSWindowStyleMask) {
       unsafe {
         let _: () = msg_send![super(self), setStyleMask: mask];
-        if let Some(button) = self.standardWindowButton(NSWindowButton::ZoomButton) {
-          button.setEnabled(self.ivars().maximizable.get());
-        }
       }
+      update_zoom_button(self, self.ivars());
     }
 
     #[unsafe(method(canBecomeMainWindow))]
@@ -80,19 +78,87 @@ define_class!(
 
     #[unsafe(method(sendEvent:))]
     fn send_event(&self, event: &NSEvent) {
+      start_drag_on_mouse_down(self, event);
       unsafe {
-        if event.r#type() == NSEventType::LeftMouseDown {
-          // When WKWebView is set on NSWindow, movable_by_window_background
-          // requires explicitly starting the window drag on a left mouse down.
-          if self.isMovableByWindowBackground() {
-            self.performWindowDragWithEvent(event);
-          }
-        }
         let _: () = msg_send![super(self), sendEvent: event];
       }
     }
   }
 );
+
+// The class of a window built with `WindowBuilderExtMacOS::with_nonactivating_panel(true)`.
+// It has the ivars and overrides of `TaoWindow`, except that it never becomes the main
+// window, like any `NSPanel`, and keeps the `NonactivatingPanel` style.
+define_class!(
+  #[unsafe(super(NSPanel, NSWindow, NSResponder, NSObject))]
+  #[thread_kind = MainThreadOnly]
+  #[name = "TaoPanel"]
+  #[ivars = WindowState]
+  #[derive(Debug)]
+  pub(super) struct TaoPanel;
+
+  impl TaoPanel {
+    #[unsafe(method(setStyleMask:))]
+    fn set_style_mask(&self, mask: NSWindowStyleMask) {
+      // Some setters, such as `set_decorations`, build a new style mask from scratch.
+      // Without `NonactivatingPanel`, clicking the panel would activate the application.
+      let mask = mask | NSWindowStyleMask::NonactivatingPanel;
+      unsafe {
+        let _: () = msg_send![super(self), setStyleMask: mask];
+      }
+      update_zoom_button(self, self.ivars());
+    }
+
+    #[unsafe(method(canBecomeMainWindow))]
+    fn can_become_main_window(&self) -> bool {
+      false
+    }
+
+    #[unsafe(method(canBecomeKeyWindow))]
+    fn can_become_key_window(&self) -> bool {
+      self.ivars().focusable.get()
+    }
+
+    #[unsafe(method(sendEvent:))]
+    fn send_event(&self, event: &NSEvent) {
+      start_drag_on_mouse_down(self, event);
+      unsafe {
+        let _: () = msg_send![super(self), sendEvent: event];
+      }
+    }
+  }
+);
+
+/// Returns the state of a window created by tao, whichever of its classes the window is.
+pub(super) fn window_state(window: &NSWindow) -> &WindowState {
+  if let Some(window) = window.downcast_ref::<TaoWindow>() {
+    window.ivars()
+  } else if let Some(panel) = window.downcast_ref::<TaoPanel>() {
+    panel.ivars()
+  } else {
+    unreachable!("tao creates every window as a `TaoWindow` or a `TaoPanel`")
+  }
+}
+
+/// Returns whether the window was built with `WindowBuilderExtMacOS::with_nonactivating_panel`.
+pub(super) fn is_nonactivating_panel(window: &NSWindow) -> bool {
+  window.downcast_ref::<TaoPanel>().is_some()
+}
+
+// AppKit resets the zoom button when the style mask changes.
+fn update_zoom_button(window: &NSWindow, state: &WindowState) {
+  if let Some(button) = window.standardWindowButton(NSWindowButton::ZoomButton) {
+    button.setEnabled(state.maximizable.get());
+  }
+}
+
+// When WKWebView is set on NSWindow, movable_by_window_background
+// requires explicitly starting the window drag on a left mouse down.
+fn start_drag_on_mouse_down(window: &NSWindow, event: &NSEvent) {
+  if event.r#type() == NSEventType::LeftMouseDown && window.isMovableByWindowBackground() {
+    window.performWindowDragWithEvent(event);
+  }
+}
 
 pub struct Window {
   delegate: MainThreadBound<Retained<WindowDelegate>>,
