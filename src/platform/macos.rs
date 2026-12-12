@@ -362,9 +362,7 @@ pub trait MonitorHandleExtMacOS {
   /// Returns the current identifier of the monitor for Cocoa, or `0` if a known monitor is offline.
   fn native_id(&self) -> u32;
 
-  /// Returns a borrowed pointer to this monitor's `NSScreen`, or `None` off the main
-  /// thread or if the screen is unavailable. Do not release it. It is valid only
-  /// while another owner keeps the screen alive.
+  /// Returns a pointer to the NSScreen representing this monitor.
   fn ns_screen(&self) -> Option<*mut c_void>;
 }
 
