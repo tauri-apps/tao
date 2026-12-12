@@ -194,6 +194,8 @@ impl MonitorHandle {
     u128::from_ne_bytes(self.0.uuid_bytes().into())
   }
 
+  /// Internal uses resolve the UUID on use; a detached monitor resolves to `kCGNullDirectDisplay`,
+  /// which Core Graphics aliases to the main display, so it must not reach other `CGDisplay*` calls.
   pub(super) fn display_id(&self) -> Option<CGDirectDisplayID> {
     let id = unsafe { ffi::CGDisplayGetDisplayIDFromUUID(&self.0) };
     // An offline UUID resolves to kCGNullDirectDisplay.
