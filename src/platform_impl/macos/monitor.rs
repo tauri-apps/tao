@@ -13,9 +13,10 @@ use crate::{
   dpi::{PhysicalPosition, PhysicalSize},
   monitor::{MonitorHandle as RootMonitorHandle, VideoMode as RootVideoMode},
 };
+use dispatch2::run_on_main;
 use objc2::rc::Retained;
 use objc2_app_kit::NSScreen;
-use objc2_core_foundation::{CFArray, CFRetained, CGPoint};
+use objc2_core_foundation::{CFArray, CFRetained, CGPoint, CFUUID};
 use objc2_core_graphics::{
   CGDirectDisplayID, CGDisplayBounds, CGDisplayCopyAllDisplayModes, CGDisplayMode,
   CGDisplayModelNumber, CGDisplayPixelsHigh, CGDisplayPixelsWide, CGError, CGGetActiveDisplayList,
@@ -31,6 +32,7 @@ pub struct VideoMode {
   pub(crate) refresh_rate: u16,
   pub(crate) monitor: MonitorHandle,
   pub(crate) native_mode: NativeDisplayMode,
+  display_id: CGDirectDisplayID,
 }
 
 impl PartialEq for VideoMode {
@@ -70,6 +72,14 @@ pub struct NativeDisplayMode(pub CFRetained<CGDisplayMode>);
 unsafe impl Send for NativeDisplayMode {}
 
 impl VideoMode {
+  // The native configuration belongs to the display ID from which it was enumerated.
+  pub(super) fn display_id(&self) -> Option<CGDirectDisplayID> {
+    self
+      .monitor
+      .display_id()
+      .filter(|&id| id == self.display_id)
+  }
+
   pub fn size(&self) -> PhysicalSize<u32> {
     self.size.into()
   }
@@ -89,19 +99,21 @@ impl VideoMode {
   }
 }
 
-#[derive(Clone)]
-pub struct MonitorHandle(CGDirectDisplayID);
+/// `CGDirectDisplayID` is documented as:
+/// > a framebuffer, a color correction (gamma) table, and possibly an attached monitor.
+///
+/// That is, it doesn't actually represent the monitor itself. Instead, we use the UUID of the
+/// monitor, as retrieved from `CGDisplayCreateUUIDFromDisplayID` (this makes the monitor ID stable,
+/// even across reboots and video mode changes).
+///
+/// NOTE: It would be perfectly valid to store `[u8; 16]` in here instead, we only store `CFUUID` to
+/// avoid having to re-create it when we want to fetch the display ID.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct MonitorHandle(CFRetained<CFUUID>);
 
-// `CGDirectDisplayID` changes on video mode change, so we cannot rely on that
-// for comparisons, but we can use `CGDisplayCreateUUIDFromDisplayID` to get an
-// unique identifier that persists even across system reboots
-impl PartialEq for MonitorHandle {
-  fn eq(&self, other: &Self) -> bool {
-    self.uuid() == other.uuid()
-  }
-}
-
-impl Eq for MonitorHandle {}
+// CFUUID is immutable.
+impl std::panic::UnwindSafe for MonitorHandle {}
+impl std::panic::RefUnwindSafe for MonitorHandle {}
 
 impl PartialOrd for MonitorHandle {
   fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
@@ -112,12 +124,6 @@ impl PartialOrd for MonitorHandle {
 impl Ord for MonitorHandle {
   fn cmp(&self, other: &Self) -> std::cmp::Ordering {
     self.uuid().cmp(&other.uuid())
-  }
-}
-
-impl std::hash::Hash for MonitorHandle {
-  fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-    self.uuid().hash(state);
   }
 }
 
@@ -137,19 +143,24 @@ pub fn available_monitors() -> VecDeque<MonitorHandle> {
   }
 
   displays.truncate(count as usize);
-  displays.into_iter().map(MonitorHandle).collect()
+  displays
+    .into_iter()
+    .filter_map(MonitorHandle::new)
+    .collect()
 }
 
 pub fn primary_monitor() -> MonitorHandle {
-  MonitorHandle(CGMainDisplayID())
+  MonitorHandle::new(CGMainDisplayID()).expect("invalid display ID")
 }
 
 // `from_point` get a monitor handle which contains the given point.
 pub fn from_point(x: f64, y: f64) -> Option<MonitorHandle> {
   let point = CGPoint::new(x, y);
-  available_monitors()
-    .into_iter()
-    .find(|monitor| CGRectContainsPoint(CGDisplayBounds(monitor.0), point))
+  available_monitors().into_iter().find(|monitor| {
+    monitor
+      .display_id()
+      .is_some_and(|id| CGRectContainsPoint(CGDisplayBounds(id), point))
+  })
 }
 
 impl fmt::Debug for MonitorHandle {
@@ -178,38 +189,60 @@ impl fmt::Debug for MonitorHandle {
 }
 
 impl MonitorHandle {
-  fn uuid(&self) -> Option<u128> {
-    let ptr = unsafe { ffi::CGDisplayCreateUUIDFromDisplayID(self.0) };
+  /// Internal comparisons of [`MonitorHandle`]s are done first requesting a UUID for the handle.
+  fn uuid(&self) -> u128 {
+    u128::from_ne_bytes(self.0.uuid_bytes().into())
+  }
+
+  /// Internal uses resolve the UUID on use; a detached monitor resolves to `kCGNullDirectDisplay`,
+  /// which Core Graphics aliases to the main display, so it must not reach other `CGDisplay*` calls.
+  pub(super) fn display_id(&self) -> Option<CGDirectDisplayID> {
+    let id = unsafe { ffi::CGDisplayGetDisplayIDFromUUID(&self.0) };
+    // An offline UUID resolves to kCGNullDirectDisplay.
+    (id != 0).then_some(id)
+  }
+
+  #[track_caller]
+  pub(super) fn new(display_id: CGDirectDisplayID) -> Option<Self> {
+    // kCGNullDirectDisplay
+    if display_id == 0 {
+      // `CGDisplayCreateUUIDFromDisplayID` checks kCGNullDirectDisplay internally.
+      warn!("constructing monitor from invalid display ID 0; falling back to main monitor");
+    }
+    // SAFETY: Valid to call.
+    let ptr = unsafe { ffi::CGDisplayCreateUUIDFromDisplayID(display_id) };
     let ptr = NonNull::new(ptr)?;
     // SAFETY: `CGDisplayCreateUUIDFromDisplayID` is a "create" function, so the pointer has
     // +1 retain count.
     let uuid = unsafe { CFRetained::from_raw(ptr) };
-    Some(u128::from_ne_bytes(uuid.uuid_bytes().into()))
-  }
-
-  pub fn new(id: CGDirectDisplayID) -> Self {
-    MonitorHandle(id)
+    Some(Self(uuid))
   }
 
   pub fn name(&self) -> Option<String> {
-    let screen_num = CGDisplayModelNumber(self.0);
+    let screen_num = CGDisplayModelNumber(self.display_id()?);
     Some(format!("Monitor #{screen_num}"))
   }
 
   #[inline]
   pub fn native_identifier(&self) -> u32 {
-    self.0
+    self.display_id().unwrap_or(0)
   }
 
   pub fn size(&self) -> PhysicalSize<u32> {
-    let height = CGDisplayPixelsHigh(self.0);
-    let width = CGDisplayPixelsWide(self.0);
+    let Some(display_id) = self.display_id() else {
+      return PhysicalSize::new(0, 0);
+    };
+    let height = CGDisplayPixelsHigh(display_id);
+    let width = CGDisplayPixelsWide(display_id);
     PhysicalSize::from_logical::<_, f64>((width as f64, height as f64), self.scale_factor())
   }
 
   #[inline]
   pub fn position(&self) -> PhysicalPosition<i32> {
-    let bounds = CGDisplayBounds(self.native_identifier());
+    let Some(display_id) = self.display_id() else {
+      return PhysicalPosition::new(0, 0);
+    };
+    let bounds = CGDisplayBounds(display_id);
     PhysicalPosition::from_logical::<_, f64>(
       (bounds.origin.x as f64, bounds.origin.y as f64),
       self.scale_factor(),
@@ -217,19 +250,31 @@ impl MonitorHandle {
   }
 
   pub fn scale_factor(&self) -> f64 {
-    let screen = match self.ns_screen() {
-      Some(screen) => screen,
-      None => return 1.0, // default to 1.0 when we can't find the screen
-    };
-    NSScreen::backingScaleFactor(&screen)
+    run_on_main(|mtm| {
+      match self.ns_screen(mtm) {
+        Some(screen) => screen.backingScaleFactor() as f64,
+        None => 1.0, // default to 1.0 when we can't find the screen
+      }
+    })
+  }
+
+  pub fn video_modes(&self) -> impl Iterator<Item = RootVideoMode> {
+    self
+      .display_id()
+      .map(|id| self.video_modes_for_display(id))
+      .into_iter()
+      .flatten()
   }
 
   #[allow(deprecated)]
-  pub fn video_modes(&self) -> impl Iterator<Item = RootVideoMode> {
+  fn video_modes_for_display(
+    &self,
+    display_id: CGDirectDisplayID,
+  ) -> impl Iterator<Item = RootVideoMode> {
     let cv_refresh_rate = unsafe {
       let mut display_link = std::ptr::null_mut();
       assert_eq!(
-        CVDisplayLink::create_with_cg_display(self.0, NonNull::from(&mut display_link)),
+        CVDisplayLink::create_with_cg_display(display_id, NonNull::from(&mut display_link)),
         kCVReturnSuccess
       );
       let display_link = CFRetained::from_raw(NonNull::new(display_link).unwrap());
@@ -243,7 +288,7 @@ impl MonitorHandle {
 
     let monitor = self.clone();
 
-    let modes = unsafe { CGDisplayCopyAllDisplayModes(self.0, None) }
+    let modes = unsafe { CGDisplayCopyAllDisplayModes(display_id, None) }
       .expect("failed to get list of display modes");
     // Core Graphics documents the array elements as CGDisplayMode objects.
     let modes = unsafe { CFRetained::cast_unchecked::<CFArray<CGDisplayMode>>(modes) };
@@ -281,29 +326,38 @@ impl MonitorHandle {
         bit_depth,
         monitor: monitor.clone(),
         native_mode: NativeDisplayMode(mode),
+        display_id,
       };
 
       RootVideoMode { video_mode }
     })
   }
 
-  pub(crate) fn ns_screen(&self) -> Option<Retained<NSScreen>> {
-    // SAFETY: TODO.
-    let mtm = unsafe { MainThreadMarker::new_unchecked() };
-    let uuid = self.uuid()?;
-    let screens = NSScreen::screens(mtm);
-    let key = ns_string!("NSScreenNumber");
-    for screen in screens {
-      let device_description = NSScreen::deviceDescription(&screen);
-      if let Some(value) = device_description.objectForKey(key) {
-        let value = value.downcast::<NSNumber>().unwrap();
-        let other_native_id = value.unsignedIntegerValue();
-        let other = Self(other_native_id as CGDirectDisplayID);
-        if Some(uuid) == other.uuid() {
-          return Some(screen);
-        }
+  pub(crate) fn ns_screen(&self, mtm: MainThreadMarker) -> Option<Retained<NSScreen>> {
+    let uuid = self.uuid();
+    NSScreen::screens(mtm).into_iter().find(|screen| {
+      let display_id = get_display_id(screen);
+      if let Some(other) = Self::new(display_id) {
+        uuid == other.uuid()
+      } else {
+        // Display ID was just fetched from live NSScreen, but can still result in `None`
+        // with certain Thunderbolt docked monitors.
+        warn!("comparing against screen with invalid display ID {display_id}");
+        false
       }
-    }
-    None
+    })
   }
+}
+
+pub(super) fn get_display_id(screen: &NSScreen) -> CGDirectDisplayID {
+  let key = ns_string!("NSScreenNumber");
+  objc2::rc::autoreleasepool(|_| {
+    screen
+      .deviceDescription()
+      .objectForKey(key)
+      .expect("failed getting screen display id from device description")
+      .downcast::<NSNumber>()
+      .expect("NSScreenNumber must be NSNumber")
+      .as_u32()
+  })
 }
