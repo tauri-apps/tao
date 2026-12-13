@@ -26,7 +26,9 @@ jobs:
         with:
           fetch-depth: 0
       - name: cargo login
-        run: cargo login ${{ secrets.ORG_CRATES_IO_TOKEN }}
+        env:
+          ORG_CRATES_IO_TOKEN: ${{ secrets.ORG_CRATES_IO_TOKEN }}
+        run: cargo login ${ORG_CRATES_IO_TOKEN}
       - name: git config
         run: |
           git config --global user.name "${{ github.event.pusher.name }}"
