@@ -6,9 +6,15 @@ on:
       - dev
       - v0.16
 
+permissions:
+  contents: read
+
 jobs:
   version-or-publish:
     runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+      contents: write
     timeout-minutes: 65
     outputs:
       change: ${{ steps.covector.outputs.change }}
