@@ -541,11 +541,6 @@ impl WindowDelegate {
 
     // Set fullscreen mode after we setup everything
     delegate.set_fullscreen(fullscreen);
-    // `set_fullscreen` only records the state when it actually starts the transition, so a
-    // still-empty state means it declined and the failure retry latch has nothing to retry.
-    if window.fullscreen.borrow().is_none() {
-      window.initial_fullscreen.set(false);
-    }
     delegate.set_visible_on_all_workspaces(visible_on_all_workspaces);
 
     // Setting the window as key has to happen *after* we set the fullscreen
