@@ -194,11 +194,12 @@ impl MonitorHandle {
     u128::from_ne_bytes(self.0.uuid_bytes().into())
   }
 
-  /// Internal uses resolve the UUID on use; a detached monitor resolves to `kCGNullDirectDisplay`,
-  /// which Core Graphics aliases to the main display, so it must not reach other `CGDisplay*` calls.
+  /// Resolves the current display ID, or `None` if the monitor is unavailable.
   pub(super) fn display_id(&self) -> Option<CGDirectDisplayID> {
     let id = unsafe { ffi::CGDisplayGetDisplayIDFromUUID(&self.0) };
-    // An offline UUID resolves to kCGNullDirectDisplay.
+    // Create a virtual monitor, keep its handle, then disconnect it. Looking up
+    // its display ID now returns 0. Using that ID to query the monitor's width
+    // would give us the main monitor's width instead.
     (id != 0).then_some(id)
   }
 
