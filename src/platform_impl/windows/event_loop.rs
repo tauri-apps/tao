@@ -1140,6 +1140,9 @@ unsafe fn public_window_callback_inner<T: 'static>(
         window_pos.hwndInsertAfter = HWND_BOTTOM;
       }
 
+      // Don't pass this to `DefWindowProc`: it would enforce the system minimum window size
+      // (136x39 at 100% scale) on every window, including through `set_inner_size`, and break
+      // apps with small popup windows.
       result = ProcResult::Value(LRESULT(0));
     }
 
@@ -2138,6 +2141,10 @@ unsafe fn public_window_callback_inner<T: 'static>(
           client_rect.top += insets.top;
           client_rect.right -= insets.right;
           client_rect.bottom -= insets.bottom;
+
+          // The window can be smaller than its insets, don't let the client size go negative.
+          client_rect.right = client_rect.right.max(client_rect.left);
+          client_rect.bottom = client_rect.bottom.max(client_rect.top);
         }
         result = ProcResult::Value(LRESULT(0)); // return 0 here to make the window borderless
       }
