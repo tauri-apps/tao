@@ -21,7 +21,7 @@ jobs:
       (github.event.workflow_run.head_repository.full_name != github.repository || github.actor == 'dependabot[bot]')
     steps:
       - name: covector status
-        uses: jbolda/covector/packages/action@covector-v0
+        uses: jbolda/covector/packages/action@af8d85bc327db1bb4720bfdaa7cd2c4d3f1b244d # covector-v0 2026-12-15
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           command: "status"
