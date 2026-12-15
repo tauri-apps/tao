@@ -1,16 +1,25 @@
-name: CI
-
+name: quality
 
 on:
-  pull_request:
   push:
     branches:
       - dev
+  pull_request:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  gate:
+    uses: WyattAu/engineering-standards/.github/workflows/rust-kit.yml@kit-v1
+    with:
+      tier: b # estate-tiers.json absent from engineering-standards; tier b per CI-CORE batch-1 fallback
+      secrets: inherit
+
   tests:
     strategy:
       fail-fast: false
