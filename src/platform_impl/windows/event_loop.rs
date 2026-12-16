@@ -1141,8 +1141,8 @@ unsafe fn public_window_callback_inner<T: 'static>(
       }
 
       // Don't pass this to `DefWindowProc`: it would enforce the system minimum window size
-      // (136x39 at 100% scale) on every window, including through `set_inner_size`, and break
-      // apps with small popup windows.
+      // (136x39 at 100% scale) when resizing from code, e.g. `set_inner_size`. Windows already
+      // enforces it when the window is created.
       result = ProcResult::Value(LRESULT(0));
     }
 
