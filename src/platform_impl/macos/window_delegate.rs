@@ -155,14 +155,12 @@ fn create_window(
         video_mode: VideoMode { ref monitor, .. },
       })) => {
         let monitor_screen = monitor.ns_screen(mtm);
-        Some(monitor_screen.unwrap_or_else(|| appkit::NSScreen::mainScreen(mtm).unwrap()))
+        monitor_screen.or_else(|| appkit::NSScreen::mainScreen(mtm))
       }
-      Some(Fullscreen::Borderless(None)) => Some(
-        attrs
-          .position
-          .and_then(|position| screen_from_position(position, mtm))
-          .unwrap_or_else(|| appkit::NSScreen::mainScreen(mtm).unwrap()),
-      ),
+      Some(Fullscreen::Borderless(None)) => attrs
+        .position
+        .and_then(|position| screen_from_position(position, mtm))
+        .or_else(|| appkit::NSScreen::mainScreen(mtm)),
       None => None,
     };
     let frame = match &screen {
@@ -171,8 +169,10 @@ fn create_window(
         let screen = attrs
           .position
           .and_then(|position| screen_from_position(position, mtm))
-          .unwrap_or_else(|| appkit::NSScreen::mainScreen(mtm).unwrap());
-        let scale_factor = NSScreen::backingScaleFactor(&screen);
+          .or_else(|| appkit::NSScreen::mainScreen(mtm));
+        let scale_factor = screen
+          .map(|screen| screen.backingScaleFactor())
+          .unwrap_or(1.0);
         let desired_size = attrs
           .inner_size
           .unwrap_or_else(|| PhysicalSize::new(800, 600).into());
