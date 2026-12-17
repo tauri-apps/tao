@@ -341,17 +341,18 @@ impl Window {
       inner_position_clone.0.store(x, Ordering::Release);
       inner_position_clone.1.store(y, Ordering::Release);
 
-      let (w, h) = event.size();
-      inner_size_clone.0.store(w as i32, Ordering::Release);
-      inner_size_clone.1.store(h as i32, Ordering::Release);
+      let (w, h) = window.size();
+      inner_size_clone.0.store(w, Ordering::Release);
+      inner_size_clone.1.store(h, Ordering::Release);
 
+      let (event_w, event_h) = event.size();
       let (x, y, w, h) = window
         .window()
         .map(|w| {
           let rect = w.frame_extents();
           (rect.x(), rect.y(), rect.width(), rect.height())
         })
-        .unwrap_or((x, y, w as i32, h as i32));
+        .unwrap_or((x, y, event_w as i32, event_h as i32));
 
       outer_position_clone.0.store(x, Ordering::Release);
       outer_position_clone.1.store(y, Ordering::Release);
