@@ -20,6 +20,7 @@ use dispatch2::MainThreadBound;
 use objc2::{
   define_class, msg_send,
   rc::{autoreleasepool, Retained},
+  runtime::AnyObject,
   DefinedClass, MainThreadOnly,
 };
 use objc2_app_kit::{
@@ -76,6 +77,23 @@ define_class!(
     #[unsafe(method(canBecomeKeyWindow))]
     fn can_become_key_window(&self) -> bool {
       self.ivars().focusable.get()
+    }
+
+    /// AppKit sends `toggleFullScreen:` to the window for the fullscreen menu
+    /// item and its shortcut, and tao also calls it. Prepare the style mask
+    /// here, so that native fullscreen works for a window without decorations
+    /// for each of these callers.
+    #[unsafe(method(toggleFullScreen:))]
+    fn toggle_full_screen(&self, sender: Option<&AnyObject>) {
+      if let Some(delegate) = self.delegate() {
+        let delegate: &AnyObject = delegate.as_ref();
+        if let Some(delegate) = delegate.downcast_ref::<WindowDelegate>() {
+          delegate.prepare_to_enter_native_fullscreen();
+        }
+      }
+      unsafe {
+        let _: () = msg_send![super(self), toggleFullScreen: sender];
+      }
     }
 
     #[unsafe(method(sendEvent:))]
