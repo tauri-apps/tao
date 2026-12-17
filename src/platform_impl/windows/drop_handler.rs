@@ -23,16 +23,27 @@ use crate::platform_impl::platform::WindowId;
 
 use crate::{event::Event, window::WindowId as SuperWindowId};
 
-#[implement(IDropTarget)]
-pub struct FileDropHandler {
+#[implement(IDropTarget, Agile = false)]
+pub(super) struct FileDropHandler {
   window: HWND,
   send_event: Box<dyn Fn(Event<'static, ()>)>,
   cursor_effect: UnsafeCell<DROPEFFECT>,
   hovered_is_valid: UnsafeCell<bool>, /* If the currently hovered item is not valid there must not be any `HoveredFileCancelled` emitted */
 }
 
+// Published only as a non-agile IDropTarget. OLE and WindowData retain and release it
+// on the window's thread; the Rust implementation is never transferred.
+unsafe impl Send for FileDropHandler {}
+unsafe impl Sync for FileDropHandler {}
+
 impl FileDropHandler {
-  pub fn new(window: HWND, send_event: Box<dyn Fn(Event<'static, ()>)>) -> FileDropHandler {
+  /// # Safety
+  /// The caller must confine the implementation to the window's thread, including final release.
+  /// Do not transfer or share it through an implementation downcast.
+  pub(super) unsafe fn new(
+    window: HWND,
+    send_event: Box<dyn Fn(Event<'static, ()>)>,
+  ) -> FileDropHandler {
     Self {
       window,
       send_event,

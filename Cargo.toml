@@ -65,11 +65,11 @@ softbuffer = "0.4"
 [target."cfg(target_os = \"windows\")".dependencies]
 parking_lot = "0.12"
 unicode-segmentation = "1.11"
-windows-version = "0.1"
-windows-core = "0.62"
+windows-version = "0.101"
+windows-core = "0.101"
 
 [target."cfg(target_os = \"windows\")".dependencies.windows]
-version = "0.62"
+version = "0.101"
 features = [
   "Win32_Devices_HumanInterfaceDevice",
   "Win32_Foundation",
