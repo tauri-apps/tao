@@ -1,7 +1,6 @@
 // Copyright 2014-2021 The winit contributors
 // Copyright 2021-2023 Tauri Programme within The Commons Conservancy
 // SPDX-License-Identifier: Apache-2.0
-#![allow(unused_unsafe)]
 
 use std::{
   cell::{Cell, RefCell},
@@ -428,14 +427,13 @@ impl WindowDelegate {
     let (ns_view, cursor_state) = unsafe { create_view(&ns_window, &pl_attribs) };
 
     // Configure the new view as the "key view" for the window
-    unsafe {
-      ns_window.setContentView(Some(&ns_view));
-      ns_window.setInitialFirstResponder(Some(&ns_view));
-    }
+
+    ns_window.setContentView(Some(&ns_view));
+    ns_window.setInitialFirstResponder(Some(&ns_view));
 
     let input_context = unsafe { util::create_input_context(&ns_view) };
 
-    let scale_factor = unsafe { NSWindow::backingScaleFactor(&ns_window) };
+    let scale_factor = NSWindow::backingScaleFactor(&ns_window);
 
     unsafe {
       if win_attribs.transparent {
@@ -549,9 +547,9 @@ impl WindowDelegate {
     if visible {
       if focused {
         // Tightly linked with `app_state::window_activation_hack`
-        unsafe { ns_window.makeKeyAndOrderFront(None) };
+        ns_window.makeKeyAndOrderFront(None);
       } else {
-        unsafe { ns_window.orderFront(None) };
+        ns_window.orderFront(None);
       }
     }
 
@@ -572,13 +570,11 @@ impl WindowDelegate {
   }
 
   pub(super) fn set_style_mask(&self, mask: NSWindowStyleMask) {
-    unsafe {
-      self.window().setStyleMask(mask);
-      // Restore keyboard handling after changing the window style.
-      self
-        .window()
-        .makeFirstResponder(Some(&self.ivars().ns_view));
-    }
+    self.window().setStyleMask(mask);
+    // Restore keyboard handling after changing the window style.
+    self
+      .window()
+      .makeFirstResponder(Some(&self.ivars().ns_view));
   }
 
   pub fn id(&self) -> Id {
@@ -599,23 +595,21 @@ impl WindowDelegate {
 
   pub fn set_visible(&self, visible: bool) {
     match visible {
-      true => unsafe { self.window().makeKeyAndOrderFront(None) },
-      false => unsafe { self.window().orderOut(None) },
+      true => self.window().makeKeyAndOrderFront(None),
+      false => self.window().orderOut(None),
     }
   }
 
   #[inline]
   // Shortener for set_visible(true)
   pub fn set_focus(&self) {
-    unsafe {
-      let is_minimized = self.window().isMiniaturized();
-      let is_visible = self.window().isVisible();
-      if !is_minimized && is_visible {
-        self.window().makeKeyAndOrderFront(None);
-        let mtm = MainThreadMarker::from(self);
-        #[allow(deprecated)]
-        NSApp(mtm).activateIgnoringOtherApps(true);
-      }
+    let is_minimized = self.window().isMiniaturized();
+    let is_visible = self.window().isVisible();
+    if !is_minimized && is_visible {
+      self.window().makeKeyAndOrderFront(None);
+      let mtm = MainThreadMarker::from(self);
+      #[allow(deprecated)]
+      NSApp(mtm).activateIgnoringOtherApps(true);
     }
   }
 
@@ -626,7 +620,7 @@ impl WindowDelegate {
 
   #[inline]
   pub fn is_focused(&self) -> bool {
-    unsafe { self.window().isKeyWindow() }
+    self.window().isKeyWindow()
   }
 
   pub fn request_redraw(&self) {
@@ -634,7 +628,7 @@ impl WindowDelegate {
   }
 
   pub fn outer_position(&self) -> Result<PhysicalPosition<i32>, NotSupportedError> {
-    let frame_rect = unsafe { NSWindow::frame(self.window()) };
+    let frame_rect = NSWindow::frame(self.window());
     let position = LogicalPosition::new(
       frame_rect.origin.x,
       util::bottom_left_to_top_left(frame_rect),
@@ -645,7 +639,7 @@ impl WindowDelegate {
 
   pub fn inner_position(&self) -> Result<PhysicalPosition<i32>, NotSupportedError> {
     let content_rect =
-      unsafe { NSWindow::contentRectForFrameRect(self.window(), NSWindow::frame(self.window())) };
+      NSWindow::contentRectForFrameRect(self.window(), NSWindow::frame(self.window()));
     let position = LogicalPosition::new(
       content_rect.origin.x,
       util::bottom_left_to_top_left(content_rect),
@@ -657,25 +651,23 @@ impl WindowDelegate {
   pub fn set_outer_position(&self, position: Position) {
     let scale_factor = self.scale_factor();
     let position = position.to_logical(scale_factor);
-    unsafe {
-      self
-        .window()
-        .setFrameTopLeftPoint(util::window_position(position));
-    }
+    self
+      .window()
+      .setFrameTopLeftPoint(util::window_position(position));
   }
 
   #[inline]
   pub fn inner_size(&self) -> PhysicalSize<u32> {
     let ns_view = &*self.ivars().ns_view;
 
-    let view_frame = unsafe { NSView::frame(ns_view) };
+    let view_frame = NSView::frame(ns_view);
     let logical: LogicalSize<f64> = (view_frame.size.width, view_frame.size.height).into();
     logical.to_physical(self.scale_factor())
   }
 
   #[inline]
   pub fn outer_size(&self) -> PhysicalSize<u32> {
-    let view_frame = unsafe { NSWindow::frame(self.window()) };
+    let view_frame = NSWindow::frame(self.window());
     let logical: LogicalSize<f64> = (view_frame.size.width, view_frame.size.height).into();
     let scale_factor = self.scale_factor();
     logical.to_physical(scale_factor)
@@ -683,13 +675,11 @@ impl WindowDelegate {
 
   #[inline]
   pub fn set_inner_size(&self, size: Size) {
-    unsafe {
-      let scale_factor = self.scale_factor();
-      let size = size.to_logical::<CGFloat>(scale_factor);
-      self
-        .window()
-        .setContentSize(NSSize::new(size.width, size.height));
-    }
+    let scale_factor = self.scale_factor();
+    let size = size.to_logical::<CGFloat>(scale_factor);
+    self
+      .window()
+      .setContentSize(NSSize::new(size.width, size.height));
   }
 
   pub fn set_min_inner_size(&self, dimensions: Option<Size>) {
@@ -729,7 +719,7 @@ impl WindowDelegate {
     self.ivars().resizable.set(resizable);
     let fullscreen = self.ivars().fullscreen.borrow().is_some();
     if !fullscreen {
-      let mut mask = unsafe { self.window().styleMask() };
+      let mut mask = self.window().styleMask();
       if resizable {
         mask |= NSWindowStyleMask::Resizable;
       } else {
@@ -741,7 +731,7 @@ impl WindowDelegate {
 
   #[inline]
   pub fn set_minimizable(&self, minimizable: bool) {
-    let mut mask = unsafe { self.window().styleMask() };
+    let mut mask = self.window().styleMask();
     if minimizable {
       mask |= NSWindowStyleMask::Miniaturizable;
     } else {
@@ -753,19 +743,17 @@ impl WindowDelegate {
   #[inline]
   pub fn set_maximizable(&self, maximizable: bool) {
     self.ivars().ns_window.ivars().maximizable.set(maximizable);
-    unsafe {
-      if let Some(button) = self
-        .window()
-        .standardWindowButton(NSWindowButton::ZoomButton)
-      {
-        button.setEnabled(maximizable);
-      }
+    if let Some(button) = self
+      .window()
+      .standardWindowButton(NSWindowButton::ZoomButton)
+    {
+      button.setEnabled(maximizable);
     }
   }
 
   #[inline]
   pub fn set_closable(&self, closable: bool) {
-    let mut mask = unsafe { self.window().styleMask() };
+    let mut mask = self.window().styleMask();
     if closable {
       mask |= NSWindowStyleMask::Closable;
     } else {
@@ -779,11 +767,9 @@ impl WindowDelegate {
     if let Some(cursor_access) = self.ivars().cursor_state.upgrade() {
       cursor_access.lock().unwrap().cursor = cursor;
     }
-    unsafe {
-      self
-        .window()
-        .invalidateCursorRectsForView(&self.ivars().ns_view);
-    }
+    self
+      .window()
+      .invalidateCursorRectsForView(&self.ivars().ns_view);
   }
 
   #[inline]
@@ -799,11 +785,9 @@ impl WindowDelegate {
       if visible != cursor_state.visible {
         cursor_state.visible = visible;
         drop(cursor_state);
-        unsafe {
-          self
-            .window()
-            .invalidateCursorRectsForView(&self.ivars().ns_view);
-        }
+        self
+          .window()
+          .invalidateCursorRectsForView(&self.ivars().ns_view);
       }
     }
   }
@@ -834,40 +818,37 @@ impl WindowDelegate {
 
   #[inline]
   pub fn set_background_color(&self, color: Option<crate::window::RGBA>) {
-    unsafe {
-      let color = color
-        .map(|(r, g, b, a)| {
-          Some(NSColor::colorWithRed_green_blue_alpha(
-            r as f64 / 255.0,
-            g as f64 / 255.0,
-            b as f64 / 255.0,
-            a as f64 / 255.0,
-          ))
-        })
-        .unwrap_or_else(|| {
-          if self.ivars().transparent {
-            Some(NSColor::clearColor())
-          } else {
-            None
-          }
-        });
-      self.window().setBackgroundColor(color.as_deref());
-    }
+    let color = color
+      .map(|(r, g, b, a)| {
+        Some(NSColor::colorWithRed_green_blue_alpha(
+          r as f64 / 255.0,
+          g as f64 / 255.0,
+          b as f64 / 255.0,
+          a as f64 / 255.0,
+        ))
+      })
+      .unwrap_or_else(|| {
+        if self.ivars().transparent {
+          Some(NSColor::clearColor())
+        } else {
+          None
+        }
+      });
+    self.window().setBackgroundColor(color.as_deref());
   }
 
   #[inline]
   pub fn drag_window(&self) -> Result<(), ExternalError> {
-    unsafe {
-      let mtm = MainThreadMarker::from(self);
-      let Some(mut event) = NSApp(mtm).currentEvent() else {
-        // `currentEvent` is nil when no event is being dispatched, e.g. when the
-        // drag is requested asynchronously after the mouse-down was handled.
-        log::warn!("Cannot drag the window: there is no current event");
-        return Ok(());
-      };
+    let mtm = MainThreadMarker::from(self);
+    let Some(mut event) = NSApp(mtm).currentEvent() else {
+      // `currentEvent` is nil when no event is being dispatched, e.g. when the
+      // drag is requested asynchronously after the mouse-down was handled.
+      log::warn!("Cannot drag the window: there is no current event");
+      return Ok(());
+    };
 
-      if event.r#type().0 == 0x15 {
-        event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+    if event.r#type().0 == 0x15 {
+      event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
             NSEventType::LeftMouseDown,
             NSEvent::mouseLocation(),
             event.modifierFlags(),
@@ -878,10 +859,9 @@ impl WindowDelegate {
             1,
             1.0,
           ).unwrap();
-      }
-
-      self.window().performWindowDragWithEvent(&event);
     }
+
+    self.window().performWindowDragWithEvent(&event);
 
     Ok(())
   }
@@ -892,9 +872,7 @@ impl WindowDelegate {
 
   #[inline]
   pub fn set_ignore_cursor_events(&self, ignore: bool) -> Result<(), ExternalError> {
-    unsafe {
-      self.window().setIgnoresMouseEvents(ignore);
-    }
+    self.window().setIgnoresMouseEvents(ignore);
 
     Ok(())
   }
@@ -905,25 +883,23 @@ impl WindowDelegate {
     // This synchronous mutation could trigger unnecessary layout passes or state inconsistencies.
     // Related issue: https://github.com/rust-windowing/winit/issues/4071 and https://github.com/tauri-apps/plugins-workspace/issues/3240
 
-    unsafe {
-      let curr_mask = self.window().styleMask();
+    let curr_mask = self.window().styleMask();
 
-      let required = NSWindowStyleMask::Titled | NSWindowStyleMask::Resizable;
-      if curr_mask.contains(required) {
-        return self.window().isZoomed();
-      }
-
-      if let Some(screen) = self.window().screen() {
-        let frame = self.window().frame();
-        let visible_frame = screen.visibleFrame();
-
-        return (frame.size.width - visible_frame.size.width).abs() < 1.0
-          && (frame.size.height - visible_frame.size.height).abs() < 1.0;
-      }
-
-      // Fallback to original `isZoomed` check
-      self.window().isZoomed()
+    let required = NSWindowStyleMask::Titled | NSWindowStyleMask::Resizable;
+    if curr_mask.contains(required) {
+      return self.window().isZoomed();
     }
+
+    if let Some(screen) = self.window().screen() {
+      let frame = self.window().frame();
+      let visible_frame = screen.visibleFrame();
+
+      return (frame.size.width - visible_frame.size.width).abs() < 1.0
+        && (frame.size.height - visible_frame.size.height).abs() < 1.0;
+    }
+
+    // Fallback to original `isZoomed` check
+    self.window().isZoomed()
   }
 
   fn saved_style(&self) -> NSWindowStyleMask {
@@ -931,7 +907,7 @@ impl WindowDelegate {
       .ivars()
       .saved_style
       .take()
-      .unwrap_or_else(|| unsafe { self.window().styleMask() });
+      .unwrap_or_else(|| self.window().styleMask());
     if self.ivars().resizable.get() {
       base_mask | NSWindowStyleMask::Resizable
     } else {
@@ -954,19 +930,15 @@ impl WindowDelegate {
 
   #[inline]
   pub fn set_minimized(&self, minimized: bool) {
-    let is_minimized: bool = unsafe { self.window().isMiniaturized() };
+    let is_minimized: bool = self.window().isMiniaturized();
     if is_minimized == minimized {
       return;
     }
 
     if minimized {
-      unsafe {
-        NSWindow::miniaturize(self.window(), Some(self.window()));
-      }
+      NSWindow::miniaturize(self.window(), Some(self.window()));
     } else {
-      unsafe {
-        NSWindow::deminiaturize(self.window(), Some(self.window()));
-      }
+      NSWindow::deminiaturize(self.window(), Some(self.window()));
     }
   }
 
@@ -987,12 +959,12 @@ impl WindowDelegate {
 
   #[inline]
   pub fn is_visible(&self) -> bool {
-    unsafe { self.window().isVisible() }
+    self.window().isVisible()
   }
 
   #[inline]
   pub fn is_always_on_top(&self) -> bool {
-    unsafe { self.window().level() == kCGFloatingWindowLevel as NSInteger }
+    self.window().level() == kCGFloatingWindowLevel as NSInteger
   }
 
   #[inline]
@@ -1002,7 +974,7 @@ impl WindowDelegate {
 
   #[inline]
   pub fn is_minimized(&self) -> bool {
-    unsafe { self.window().isMiniaturized() }
+    self.window().isMiniaturized()
   }
 
   #[inline]
@@ -1017,15 +989,13 @@ impl WindowDelegate {
 
   #[inline]
   pub fn is_maximizable(&self) -> bool {
-    unsafe {
-      if let Some(button) = self
-        .window()
-        .standardWindowButton(NSWindowButton::ZoomButton)
-      {
-        button.isEnabled()
-      } else {
-        self.ivars().ns_window.ivars().maximizable.get()
-      }
+    if let Some(button) = self
+      .window()
+      .standardWindowButton(NSWindowButton::ZoomButton)
+    {
+      button.isEnabled()
+    } else {
+      self.ivars().ns_window.ivars().maximizable.get()
     }
   }
 
@@ -1085,15 +1055,13 @@ impl WindowDelegate {
         return;
       };
 
-      unsafe {
-        let old_screen = NSWindow::screen(self.window());
-        if old_screen.as_ref() != Some(&new_screen) {
-          let mut screen_frame = new_screen.frame();
-          // The coordinate system here has its origin at bottom-left
-          // and Y goes up
-          screen_frame.origin.y += screen_frame.size.height;
-          self.window().setFrameTopLeftPoint(screen_frame.origin);
-        }
+      let old_screen = NSWindow::screen(self.window());
+      if old_screen.as_ref() != Some(&new_screen) {
+        let mut screen_frame = new_screen.frame();
+        // The coordinate system here has its origin at bottom-left
+        // and Y goes up
+        screen_frame.origin.y += screen_frame.size.height;
+        self.window().setFrameTopLeftPoint(screen_frame.origin);
       }
     }
 
@@ -1113,14 +1081,12 @@ impl WindowDelegate {
       let mut fade_token = kCGDisplayFadeReservationInvalidToken;
 
       if matches!(old_fullscreen, Some(Fullscreen::Borderless(_))) {
-        unsafe {
-          let app = NSApp(mtm);
+        let app = NSApp(mtm);
 
-          self
-            .ivars()
-            .save_presentation_opts
-            .set(Some(app.presentationOptions()));
-        }
+        self
+          .ivars()
+          .save_presentation_opts
+          .set(Some(app.presentationOptions()));
       }
 
       unsafe {
@@ -1181,7 +1147,7 @@ impl WindowDelegate {
         // Rest of the state is restored by `window_did_exit_fullscreen`
         util::toggle_full_screen_async(self.retain(), old_fullscreen.is_none());
       },
-      (&Some(Fullscreen::Borderless(_)), &Some(Fullscreen::Exclusive(_))) => unsafe {
+      (&Some(Fullscreen::Borderless(_)), &Some(Fullscreen::Exclusive(_))) => {
         // If we're already in fullscreen mode, calling
         // `CGDisplayCapture` will place the shielding window on top of
         // our window, which results in a black display and is not what
@@ -1205,7 +1171,7 @@ impl WindowDelegate {
         self
           .window()
           .setLevel(CGShieldingWindowLevel() as isize + 1);
-      },
+      }
       (
         &Some(Fullscreen::Exclusive(RootVideoMode { ref video_mode })),
         &Some(Fullscreen::Borderless(_)),
@@ -1272,7 +1238,8 @@ impl WindowDelegate {
     } else {
       kCGNormalWindowLevel
     };
-    unsafe { self.window().setLevel(level as _) };
+
+    self.window().setLevel(level as _)
   }
 
   #[inline]
@@ -1282,7 +1249,7 @@ impl WindowDelegate {
     } else {
       kCGNormalWindowLevel
     };
-    unsafe { self.window().setLevel(level as _) };
+    self.window().setLevel(level as _)
   }
 
   #[inline]
@@ -1318,13 +1285,9 @@ impl WindowDelegate {
       UserAttentionType::Critical => NSRequestUserAttentionType::CriticalRequest,
       UserAttentionType::Informational => NSRequestUserAttentionType::InformationalRequest,
     });
-    {
-      unsafe {
-        let mtm = MainThreadMarker::from(self);
-        if let Some(ty) = ns_request_type {
-          NSApp(mtm).requestUserAttention(ty);
-        }
-      }
+    let mtm = MainThreadMarker::from(self);
+    if let Some(ty) = ns_request_type {
+      NSApp(mtm).requestUserAttention(ty);
     }
   }
 
@@ -1385,25 +1348,21 @@ impl WindowDelegate {
   }
 
   pub fn set_content_protection(&self, enabled: bool) {
-    unsafe {
-      self.window().setSharingType(if enabled {
-        NSWindowSharingType::None
-      } else {
-        NSWindowSharingType::ReadOnly
-      });
-    }
+    self.window().setSharingType(if enabled {
+      NSWindowSharingType::None
+    } else {
+      NSWindowSharingType::ReadOnly
+    });
   }
 
   pub fn set_visible_on_all_workspaces(&self, visible: bool) {
-    unsafe {
-      let mut collection_behavior = self.window().collectionBehavior();
-      if visible {
-        collection_behavior |= NSWindowCollectionBehavior::CanJoinAllSpaces;
-      } else {
-        collection_behavior &= !NSWindowCollectionBehavior::CanJoinAllSpaces;
-      };
-      self.window().setCollectionBehavior(collection_behavior)
-    }
+    let mut collection_behavior = self.window().collectionBehavior();
+    if visible {
+      collection_behavior |= NSWindowCollectionBehavior::CanJoinAllSpaces;
+    } else {
+      collection_behavior &= !NSWindowCollectionBehavior::CanJoinAllSpaces;
+    };
+    self.window().setCollectionBehavior(collection_behavior)
   }
 
   pub fn set_progress_bar(&self, progress: ProgressBarState) {
@@ -1557,7 +1516,7 @@ impl WindowExtMacOS for WindowDelegate {
 
   #[inline]
   fn is_document_edited(&self) -> bool {
-    unsafe { self.window().isDocumentEdited() }
+    self.window().isDocumentEdited()
   }
 
   #[inline]
@@ -1574,11 +1533,9 @@ impl WindowExtMacOS for WindowDelegate {
 
   #[inline]
   fn set_tabbing_identifier(&self, identifier: &str) {
-    unsafe {
-      self
-        .window()
-        .setTabbingIdentifier(&NSString::from_str(identifier));
-    }
+    self
+      .window()
+      .setTabbingIdentifier(&NSString::from_str(identifier));
   }
 
   #[inline]
