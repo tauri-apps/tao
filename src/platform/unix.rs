@@ -50,6 +50,17 @@ pub trait EventLoopBuilderExtUnix {
   ///
   /// If no application ID is given then some features (most notably application uniqueness) will be disabled.
   fn with_app_id<S: Into<String>>(&mut self, id: S) -> &mut Self;
+
+  /// Whether processes that share the same application id (see [`Self::with_app_id`]) run
+  /// independently of each other.
+  ///
+  /// By default, processes with the same application id form a single application: the first
+  /// one is the primary instance, and any later one only forwards its activation to the primary
+  /// instance and exits when the event loop starts. Setting this to `true` makes every process
+  /// register as its own primary instance, so each one keeps running with its own windows.
+  ///
+  /// This has no effect when no application id is set, since those processes are never unique.
+  fn with_non_unique(&mut self, non_unique: bool) -> &mut Self;
 }
 
 impl<T> EventLoopBuilderExtUnix for EventLoopBuilder<T> {
@@ -61,6 +72,12 @@ impl<T> EventLoopBuilderExtUnix for EventLoopBuilder<T> {
 
   fn with_app_id<S: Into<String>>(&mut self, id: S) -> &mut Self {
     self.platform_specific.app_id = Some(id.into());
+    self
+  }
+
+  #[inline]
+  fn with_non_unique(&mut self, non_unique: bool) -> &mut Self {
+    self.platform_specific.non_unique = non_unique;
     self
   }
 }
