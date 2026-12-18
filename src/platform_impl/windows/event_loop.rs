@@ -2289,6 +2289,12 @@ unsafe extern "system" fn thread_event_target_callback<T: 'static>(
   // the closure to catch_unwind directly so that the match body indendation wouldn't change and
   // the git blame and history would be preserved.
   let callback = || match msg {
+    // This window is the event loop's own message target, but it is a visible, unowned
+    // top-level window, so other processes can send it `WM_CLOSE` (e.g. tools that close
+    // every top-level window of a process). `DefWindowProcW` would destroy it, and the
+    // event loop could then never exit. We destroy it ourselves when the event loop is dropped.
+    win32wm::WM_CLOSE => LRESULT(0),
+
     win32wm::WM_NCDESTROY => {
       util::SetWindowLongPtrW(window, GWL_USERDATA, 0);
       userdata_removed = true;
