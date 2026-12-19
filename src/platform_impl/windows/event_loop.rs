@@ -2289,6 +2289,10 @@ unsafe extern "system" fn thread_event_target_callback<T: 'static>(
   // the closure to catch_unwind directly so that the match body indendation wouldn't change and
   // the git blame and history would be preserved.
   let callback = || match msg {
+    // Other tools might send `WM_CLOSE` to all windows of a process, and we should not respond
+    // to it. See https://github.com/tauri-apps/tao/issues/1467
+    win32wm::WM_CLOSE => LRESULT(0),
+
     win32wm::WM_NCDESTROY => {
       util::SetWindowLongPtrW(window, GWL_USERDATA, 0);
       userdata_removed = true;
