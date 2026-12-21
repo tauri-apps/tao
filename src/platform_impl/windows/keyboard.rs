@@ -170,11 +170,15 @@ impl KeyEventBuilder {
           MatchResult::TokenToRemove(pending_token)
         }
         WM_DEADCHAR | WM_SYSDEADCHAR => {
-          let pending_token = self.pending.add_pending();
-          *result = ProcResult::Value(LRESULT(0));
           // At this point, we know that there isn't going to be any more events related
           // to this key press
-          let event_info = self.event_info.lock().take().unwrap();
+          let Some(event_info) = self.event_info.lock().take() else {
+            // The key-down was already dispatched on its own, so there is nothing to finish.
+            trace!("Received a DEADCHAR message but no `event_info` was available, returning.");
+            return MatchResult::Nothing;
+          };
+          let pending_token = self.pending.add_pending();
+          *result = ProcResult::Value(LRESULT(0));
           let mut layouts = LAYOUT_CACHE.lock();
           let ev = event_info.finalize(&mut layouts.strings);
           MatchResult::MessagesToDispatch(self.pending.complete_pending(
