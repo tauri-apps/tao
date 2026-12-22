@@ -379,6 +379,9 @@ impl<T: 'static> EventLoopProxy<T> {
   /// function.
   ///
   /// Returns an `Err` if the associated `EventLoop` no longer exists.
+  ///
+  /// On Windows, this also returns the event in `Err` if posting the wake-up message fails
+  /// and the event loop has not already taken the event.
   pub fn send_event(&self, event: T) -> Result<(), EventLoopClosed<T>> {
     self.event_loop_proxy.send_event(event)
   }
