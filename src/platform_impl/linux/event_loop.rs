@@ -207,6 +207,7 @@ pub struct EventLoop<T: 'static> {
 pub(crate) struct PlatformSpecificEventLoopAttributes {
   pub(crate) any_thread: bool,
   pub(crate) app_id: Option<String>,
+  pub(crate) non_unique: bool,
 }
 
 impl<T: 'static> EventLoop<T> {
@@ -218,16 +219,22 @@ impl<T: 'static> EventLoop<T> {
     let context = MainContext::default();
     context
       .with_thread_default(|| {
-        EventLoop::new_gtk(attrs.app_id.as_deref()).expect("Failed to initialize gtk backend!")
+        EventLoop::new_gtk(attrs.app_id.as_deref(), attrs.non_unique)
+          .expect("Failed to initialize gtk backend!")
       })
       .expect("Failed to initialize gtk backend!")
   }
 
-  fn new_gtk(app_id: Option<&str>) -> Result<EventLoop<T>, Box<dyn Error>> {
+  fn new_gtk(app_id: Option<&str>, non_unique: bool) -> Result<EventLoop<T>, Box<dyn Error>> {
     // This should be done by gtk::Application::new, but does not work properly
     gtk::init()?;
     let context = MainContext::default();
-    let app = gtk::Application::new(app_id, gio::ApplicationFlags::empty());
+    let flags = if non_unique {
+      gio::ApplicationFlags::NON_UNIQUE
+    } else {
+      gio::ApplicationFlags::empty()
+    };
+    let app = gtk::Application::new(app_id, flags);
     let app_ = app.clone();
     let cancellable: Option<&Cancellable> = None;
     app.register(cancellable)?;
