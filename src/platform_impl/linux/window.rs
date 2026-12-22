@@ -85,9 +85,15 @@ impl Window {
     let window_requests_tx = event_loop_window_target.window_requests_tx.clone();
     let draw_tx = event_loop_window_target.draw_tx.clone();
 
-    let mut window_builder = gtk::ApplicationWindow::builder()
-      .application(app)
-      .accept_focus(attributes.focusable && attributes.focused);
+    let mut window_builder =
+      gtk::ApplicationWindow::builder().accept_focus(attributes.focusable && attributes.focused);
+    // A remote instance (another process already owns the application id) never runs GTK's
+    // `startup`, so attaching a window to the application dereferences uninitialized state and
+    // segfaults. The event loop returns right after forwarding the activation to the primary
+    // instance, so the window is never shown and does not need the application.
+    if !app.is_remote() {
+      window_builder = window_builder.application(app);
+    }
     if let Parent::ChildOf(parent) = pl_attribs.parent {
       window_builder = window_builder.transient_for(&parent);
     }
