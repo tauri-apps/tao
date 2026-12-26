@@ -519,7 +519,8 @@ pub unsafe fn scene_by_id(id: &str) -> Option<Retained<UIScene>> {
   None
 }
 
-pub unsafe fn connect_scene(scene: &UIScene, options: &UISceneConnectionOptions) {
+// `options` is only `None` for scenes taken over by `scene::adopt_restored_scene`
+pub unsafe fn connect_scene(scene: &UIScene, options: Option<&UISceneConnectionOptions>) {
   let did_first_scene_connect = AppState::get_mut().did_first_scene_connect;
   let is_first_scene = !did_first_scene_connect;
   // on scene mode, we run on_app_ready() when the main scene is connected
@@ -544,12 +545,14 @@ pub unsafe fn connect_scene(scene: &UIScene, options: &UISceneConnectionOptions)
       let () = msg_send![window, setWindowScene: window_scene];
       let () = msg_send![window, release];
     } else if !is_first_scene {
-      // only emit the SceneRequest event for scenes that were not requested by a tao window
-      // also ignore the main scene
-      handle_nonuser_event(EventWrapper::StaticEvent(Event::SceneRequested {
-        scene: scene.retain(),
-        options: options.retain(),
-      }));
+      if let Some(options) = options {
+        // only emit the SceneRequest event for scenes that were not requested by a tao window
+        // also ignore the main scene
+        handle_nonuser_event(EventWrapper::StaticEvent(Event::SceneRequested {
+          scene: scene.retain(),
+          options: options.retain(),
+        }));
+      }
     }
 
     // windows that were created before any scene existed are only ever displayed once
@@ -564,6 +567,10 @@ pub unsafe fn connect_scene(scene: &UIScene, options: &UISceneConnectionOptions)
       let () = msg_send![window, release];
     }
   }
+
+  let Some(options) = options else {
+    return;
+  };
 
   // a URL that launches the app (or opens a new scene) is handed over here, in the connection
   // options: scene:openURLContexts: is only called for URLs received by a scene that is already

@@ -1,7 +1,10 @@
 // Copyright 2021-2025 Tauri Programme within The Commons Conservancy
 // SPDX-License-Identifier: Apache-2.0
 
-use objc2::{define_class, rc::Retained, MainThreadMarker, MainThreadOnly};
+use objc2::{
+  define_class, msg_send, rc::Retained, runtime::ProtocolObject, ClassType, MainThreadMarker,
+  MainThreadOnly,
+};
 use objc2_foundation::{
   NSBundle, NSError, NSObject, NSObjectProtocol, NSSet, NSString, NSUserActivity,
   NSUserActivityTypeBrowsingWeb,
@@ -9,6 +12,7 @@ use objc2_foundation::{
 use objc2_ui_kit::{
   UIApplication, UIOpenURLContext, UIScene, UISceneConnectionOptions, UISceneDelegate,
   UISceneSession, UISceneWindowingControlStyle, UIWindowScene, UIWindowSceneDelegate,
+  UIWindowSceneSessionRoleApplication,
 };
 
 use crate::{
@@ -41,6 +45,36 @@ pub unsafe fn scene_lifecycle_enabled() -> bool {
 
   let key = NSString::from_str("UIApplicationSceneManifest");
   (*info).objectForKey(&key).is_some()
+}
+
+// takes over a connecting window scene that iOS set up with a delegate other than ours
+//
+// iOS persists the scene session of an app, including the name of its delegate class, and keeps it
+// across app updates. When the previous version of the app was not built with tao, the restored
+// session names the delegate of that version. UIKit only asks for a new configuration when it can't
+// find that class: `SwiftUI.AppSceneDelegate` is found as soon as something loaded SwiftUI, and the
+// app would stay black because `TaoSceneDelegate` never gets to connect its windows
+pub unsafe fn adopt_restored_scene(scene: &UIScene) {
+  if !scene
+    .session()
+    .role()
+    .isEqualToString(UIWindowSceneSessionRoleApplication)
+  {
+    return;
+  }
+
+  let delegate: Option<Retained<NSObject>> = msg_send![scene, delegate];
+  if delegate.is_some_and(|d| d.isKindOfClass(TaoSceneDelegate::class())) {
+    return;
+  }
+
+  log::warn!("the scene was restored with the delegate of a previous app version, replacing it");
+  let mtm = MainThreadMarker::new().unwrap();
+  let delegate: Retained<TaoSceneDelegate> = msg_send![TaoSceneDelegate::alloc(mtm), init];
+  // the scene retains its delegate
+  scene.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+  // the connection options were only given to the previous delegate
+  app_state::connect_scene(scene, None);
 }
 
 unsafe fn handle_scene_window_events(scene: &UIScene, event: impl Fn() -> WindowEvent<'static>) {
@@ -117,7 +151,7 @@ define_class!(
       connection_options: &UISceneConnectionOptions,
     ) {
       unsafe {
-        app_state::connect_scene(scene, connection_options);
+        app_state::connect_scene(scene, Some(connection_options));
       }
     }
 
