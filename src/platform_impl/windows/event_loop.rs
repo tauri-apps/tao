@@ -2138,6 +2138,11 @@ unsafe fn public_window_callback_inner<T: 'static>(
           client_rect.top += insets.top;
           client_rect.right -= insets.right;
           client_rect.bottom -= insets.bottom;
+
+          // The window can be smaller than its insets
+          // when other programs try to adjust our window below the insets size
+          client_rect.right = client_rect.right.max(client_rect.left);
+          client_rect.bottom = client_rect.bottom.max(client_rect.top);
         }
         result = ProcResult::Value(LRESULT(0)); // return 0 here to make the window borderless
       }
