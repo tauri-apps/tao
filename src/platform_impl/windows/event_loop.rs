@@ -1728,7 +1728,14 @@ unsafe fn public_window_callback_inner<T: 'static>(
 
     win32wm::WM_NCACTIVATE => {
       let is_active = wparam != WPARAM(0);
-      let active_focus_changed = userdata.window_state.lock().set_active(is_active);
+
+      let mut window_state = userdata.window_state.lock();
+      let decorated = window_state
+        .window_flags()
+        .contains(WindowFlags::MARKER_DECORATIONS);
+      let active_focus_changed = window_state.set_active(is_active);
+      drop(window_state);
+
       if active_focus_changed {
         if is_active {
           gain_active_focus(window, userdata);
@@ -1737,11 +1744,6 @@ unsafe fn public_window_callback_inner<T: 'static>(
         }
       }
 
-      let decorated = userdata
-        .window_state
-        .lock()
-        .window_flags()
-        .contains(WindowFlags::MARKER_DECORATIONS);
       result = if decorated {
         ProcResult::DefWindowProc
       } else {
