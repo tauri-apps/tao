@@ -332,7 +332,13 @@ impl Window {
     let inner_size: Rc<(AtomicI32, AtomicI32)> = Rc::new((w_size.0.into(), w_size.1.into()));
     let inner_size_clone = inner_size.clone();
 
-    let o_size = window.window().map(|w| w.root_origin()).unwrap_or(w_pos);
+    let o_size = window
+      .window()
+      .map(|w| {
+        let rect = w.frame_extents();
+        (rect.width(), rect.height())
+      })
+      .unwrap_or(w_size);
     let outer_size: Rc<(AtomicI32, AtomicI32)> = Rc::new((o_size.0.into(), o_size.1.into()));
     let outer_size_clone = outer_size.clone();
 
