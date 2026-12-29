@@ -1140,9 +1140,6 @@ unsafe fn public_window_callback_inner<T: 'static>(
         window_pos.hwndInsertAfter = HWND_BOTTOM;
       }
 
-      // Don't pass this to `DefWindowProc`: it would enforce the system minimum window size
-      // (136x39 at 100% scale) when resizing from code, e.g. `set_inner_size`. Windows already
-      // enforces it when the window is created.
       result = ProcResult::Value(LRESULT(0));
     }
 
@@ -2142,7 +2139,8 @@ unsafe fn public_window_callback_inner<T: 'static>(
           client_rect.right -= insets.right;
           client_rect.bottom -= insets.bottom;
 
-          // The window can be smaller than its insets, don't let the client size go negative.
+          // The window can be smaller than its insets
+          // when other programs try to adjust our window below the insets size
           client_rect.right = client_rect.right.max(client_rect.left);
           client_rect.bottom = client_rect.bottom.max(client_rect.top);
         }
