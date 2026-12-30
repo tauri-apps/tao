@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.38.2]
+
+- [`5a619afc`](https://github.com/tauri-apps/tao/commit/5a619afc7260ad178168c4dd14b660b84929e888) ([#1286](https://github.com/tauri-apps/tao/pull/1286) by [@renovate](https://github.com/tauri-apps/tao/../../renovate)) On Linux, updated dependency dlopen2 to 0.9
+
 ## [0.38.1]
 
 - [`e86dbcb3`](https://github.com/tauri-apps/tao/commit/e86dbcb3af5e8f423097ad456a900a22ed9c1c8b) ([#1404](https://github.com/tauri-apps/tao/pull/1404) by [@Legend-Master](https://github.com/tauri-apps/tao/../../Legend-Master)) On Windows, fix the transparency mask of icons created from RGBA data. Places that draw icons through the mask, such as Task Manager, showed a background and rough edges.
