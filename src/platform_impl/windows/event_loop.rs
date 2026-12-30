@@ -1147,6 +1147,13 @@ unsafe fn public_window_callback_inner<T: 'static>(
     win32wm::WM_WINDOWPOSCHANGED => {
       use crate::event::WindowEvent::Moved;
 
+      // The window can move under a still cursor (e.g. Win+Up) without us getting mouse messages.
+      // Skip if another window is hovered, since cursor visibility is shared within the thread.
+      if CursorFlags::is_cursor_over(window) {
+        let window_state = userdata.window_state.lock();
+        window_state.mouse.refresh_cursor_visibility(window);
+      }
+
       let windowpos = lparam.0 as *const WINDOWPOS;
       if (*windowpos).flags & SWP_NOMOVE != SWP_NOMOVE {
         let physical_position = PhysicalPosition::new((*windowpos).x, (*windowpos).y);

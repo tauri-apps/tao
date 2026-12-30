@@ -14,7 +14,7 @@ use std::io;
 use windows::Win32::{
   Foundation::{HWND, LPARAM, POINT, RECT, WPARAM},
   Graphics::Gdi::{InvalidateRgn, ScreenToClient},
-  UI::WindowsAndMessaging::*,
+  UI::{Input::KeyboardAndMouse::IsWindowEnabled, WindowsAndMessaging::*},
 };
 
 /// Contains information about states and the window that the callback is going to use.
@@ -239,6 +239,10 @@ impl MouseProperties {
     }
 
     Ok(())
+  }
+
+  pub fn refresh_cursor_visibility(&self, window: HWND) {
+    self.cursor_flags.refresh_visibility(window);
   }
 }
 
@@ -495,6 +499,19 @@ impl WindowFlags {
 }
 
 impl CursorFlags {
+  /// Whether the cursor is over this window or one of its children, `false` if it's disabled.
+  /// Don't call this with `window_state` locked, `WindowFromPoint` can send us `WM_NCHITTEST`.
+  pub fn is_cursor_over(window: HWND) -> bool {
+    unsafe {
+      let mut cursor_pos = POINT::default();
+      if !IsWindowEnabled(window).as_bool() || GetCursorPos(&mut cursor_pos).is_err() {
+        return false;
+      }
+      let hovered = WindowFromPoint(cursor_pos);
+      hovered == window || IsChild(window, hovered).as_bool()
+    }
+  }
+
   fn refresh_os_cursor(self, window: HWND) -> Result<(), io::Error> {
     let client_rect = util::get_client_rect(window)?;
 
@@ -521,6 +538,12 @@ impl CursorFlags {
       }
     }
 
+    self.refresh_visibility(window);
+
+    Ok(())
+  }
+
+  fn refresh_visibility(self, window: HWND) {
     let cursor_in_client = unsafe {
       let mut pt = POINT::default();
       if GetCursorPos(&mut pt).is_ok() {
@@ -541,7 +564,5 @@ impl CursorFlags {
     } else {
       util::set_cursor_hidden(false);
     }
-
-    Ok(())
   }
 }
