@@ -827,15 +827,14 @@ impl<T: 'static> EventLoop<T> {
             });
 
             let tx_clone = event_tx.clone();
+            let last_mods = Cell::new(ModifiersState::empty());
             let keyboard_handler = Rc::new(move |event_key: EventKey, element_state| {
-              // if we have a modifier lets send it
-              let mut mods = keyboard::get_modifiers(event_key.clone());
-              if !mods.is_empty() {
-                // if we release the modifier tell the world
-                if ElementState::Released == element_state {
-                  mods = ModifiersState::empty();
-                }
-
+              let is_modifier = !keyboard::get_modifiers(event_key.clone()).is_empty();
+              let mods = keyboard::get_modifier_state(&event_key, element_state);
+              // Other keys carry the modifier mask too: use it to catch up when a modifier's own
+              // event was missed, e.g. because it was released while another window had the focus.
+              if is_modifier || mods != last_mods.get() {
+                last_mods.set(mods);
                 if let Err(e) = tx_clone.send(Event::WindowEvent {
                   window_id: RootWindowId(id),
                   event: WindowEvent::ModifiersChanged(mods),
@@ -844,7 +843,7 @@ impl<T: 'static> EventLoop<T> {
                     "Failed to send modifiers changed event to event channel: {}",
                     e
                   );
-                } else {
+                } else if is_modifier {
                   // stop here we don't want to send the key event
                   // as we emit the `ModifiersChanged`
                   return glib::ControlFlow::Continue;

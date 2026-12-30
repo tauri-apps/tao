@@ -182,6 +182,42 @@ pub(crate) fn get_modifiers(key: EventKey) -> ModifiersState {
   result
 }
 
+/// The full modifier state right after `key` was pressed or released.
+pub(crate) fn get_modifier_state(key: &EventKey, element_state: ElementState) -> ModifiersState {
+  modifier_state(key.state(), get_modifiers(key.clone()), element_state)
+}
+
+/// GDK reports the modifier mask as it was *before* the event: the press of a modifier key doesn't
+/// include its own bit yet, and its release still does. `own` is the modifier of the key itself,
+/// empty for any other key.
+fn modifier_state(
+  mask: gdk::ModifierType,
+  own: ModifiersState,
+  element_state: ElementState,
+) -> ModifiersState {
+  let mut mods = ModifiersState::empty();
+  mods.set(
+    ModifiersState::SHIFT,
+    mask.contains(gdk::ModifierType::SHIFT_MASK),
+  );
+  mods.set(
+    ModifiersState::CONTROL,
+    mask.contains(gdk::ModifierType::CONTROL_MASK),
+  );
+  mods.set(
+    ModifiersState::ALT,
+    mask.contains(gdk::ModifierType::MOD1_MASK),
+  );
+  mods.set(
+    ModifiersState::SUPER,
+    mask.intersects(gdk::ModifierType::SUPER_MASK | gdk::ModifierType::MOD4_MASK),
+  );
+  match element_state {
+    ElementState::Pressed => mods | own,
+    ElementState::Released => mods - own,
+  }
+}
+
 pub(crate) fn make_key_event(
   key: &EventKey,
   is_repeat: bool,
@@ -290,4 +326,42 @@ fn hardware_keycode_to_keyval(keycode: u16) -> Option<RawKey> {
     }
   }
   None
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use gdk::ModifierType;
+
+  #[test]
+  fn pressing_a_modifier_keeps_the_held_ones() {
+    assert_eq!(
+      modifier_state(
+        ModifierType::CONTROL_MASK,
+        ModifiersState::SHIFT,
+        ElementState::Pressed
+      ),
+      ModifiersState::CONTROL | ModifiersState::SHIFT
+    );
+  }
+
+  #[test]
+  fn releasing_a_modifier_only_removes_its_own() {
+    let mask = ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK;
+    assert_eq!(
+      modifier_state(mask, ModifiersState::SHIFT, ElementState::Released),
+      ModifiersState::CONTROL
+    );
+  }
+
+  #[test]
+  fn other_keys_report_the_mask() {
+    let mask = ModifierType::MOD1_MASK | ModifierType::MOD4_MASK | ModifierType::LOCK_MASK;
+    for element_state in [ElementState::Pressed, ElementState::Released] {
+      assert_eq!(
+        modifier_state(mask, ModifiersState::empty(), element_state),
+        ModifiersState::ALT | ModifiersState::SUPER
+      );
+    }
+  }
 }
