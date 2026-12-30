@@ -12,9 +12,9 @@ use crate::{
 use parking_lot::MutexGuard;
 use std::io;
 use windows::Win32::{
-  Foundation::{HWND, LPARAM, RECT, WPARAM},
-  Graphics::Gdi::InvalidateRgn,
-  UI::WindowsAndMessaging::*,
+  Foundation::{HWND, LPARAM, POINT, RECT, WPARAM},
+  Graphics::Gdi::{InvalidateRgn, ScreenToClient},
+  UI::{Input::KeyboardAndMouse::IsWindowEnabled, WindowsAndMessaging::*},
 };
 
 /// Contains information about states and the window that the callback is going to use.
@@ -70,6 +70,12 @@ bitflags! {
         const GRABBED   = 1 << 0;
         const HIDDEN    = 1 << 1;
         const IN_WINDOW = 1 << 2;
+        /// The cursor is over the non-client area. This can't be derived from the client rect,
+        /// since resize borders of undecorated windows can lie inside of it.
+        const IN_NON_CLIENT = 1 << 3;
+        /// The cursor isn't over this window or its children, even if it's within the client rect,
+        /// e.g. when another window covers this one. Also set while this window is disabled.
+        const COVERED = 1 << 4;
     }
 }
 bitflags! {
@@ -223,7 +229,24 @@ impl MouseProperties {
       }
     }
 
+    // `WM_SETCURSOR` sets a null cursor while hidden, and we won't get another one
+    // until the mouse moves, so restore the cursor icon here.
+    let shown =
+      old_flags.contains(CursorFlags::HIDDEN) && !self.cursor_flags.contains(CursorFlags::HIDDEN);
+    if shown {
+      unsafe {
+        if GetCursor().is_invalid() {
+          SetCursor(LoadCursorW(None, self.cursor.to_windows_cursor()).ok());
+        }
+      }
+    }
+
     Ok(())
+  }
+
+  pub fn refresh_cursor_visibility(&mut self, window: HWND, covered: bool) {
+    self.cursor_flags.set(CursorFlags::COVERED, covered);
+    self.cursor_flags.refresh_visibility(window);
   }
 }
 
@@ -480,6 +503,19 @@ impl WindowFlags {
 }
 
 impl CursorFlags {
+  /// Whether the cursor is over this window or one of its children, `false` if it's disabled.
+  /// Don't call this with `window_state` locked, `WindowFromPoint` can send us `WM_NCHITTEST`.
+  pub fn is_cursor_over(window: HWND) -> bool {
+    unsafe {
+      let mut cursor_pos = POINT::default();
+      if !IsWindowEnabled(window).as_bool() || GetCursorPos(&mut cursor_pos).is_err() {
+        return false;
+      }
+      let hovered = WindowFromPoint(cursor_pos);
+      hovered == window || IsChild(window, hovered).as_bool()
+    }
+  }
+
   fn refresh_os_cursor(self, window: HWND) -> Result<(), io::Error> {
     let client_rect = util::get_client_rect(window)?;
 
@@ -506,13 +542,31 @@ impl CursorFlags {
       }
     }
 
-    let cursor_in_client = self.contains(CursorFlags::IN_WINDOW);
-    if cursor_in_client {
+    self.refresh_visibility(window);
+
+    Ok(())
+  }
+
+  fn refresh_visibility(self, window: HWND) {
+    let cursor_in_client = unsafe {
+      let mut pt = POINT::default();
+      if GetCursorPos(&mut pt).is_ok() {
+        let mut pt_client = pt;
+        let mut rect = RECT::default();
+        ScreenToClient(window, &mut pt_client).as_bool()
+          && GetClientRect(window, &mut rect).is_ok()
+          && pt_client.x >= 0
+          && pt_client.x < rect.right
+          && pt_client.y >= 0
+          && pt_client.y < rect.bottom
+      } else {
+        self.contains(CursorFlags::IN_WINDOW)
+      }
+    };
+    if cursor_in_client && !self.intersects(CursorFlags::IN_NON_CLIENT | CursorFlags::COVERED) {
       util::set_cursor_hidden(self.contains(CursorFlags::HIDDEN));
     } else {
       util::set_cursor_hidden(false);
     }
-
-    Ok(())
   }
 }

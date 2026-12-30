@@ -1147,6 +1147,13 @@ unsafe fn public_window_callback_inner<T: 'static>(
     win32wm::WM_WINDOWPOSCHANGED => {
       use crate::event::WindowEvent::Moved;
 
+      // The window can move under a still cursor (e.g. Win+Up) without us getting mouse messages.
+      // Skip if another window is hovered, since cursor visibility is shared within the thread.
+      if CursorFlags::is_cursor_over(window) {
+        let mut window_state = userdata.window_state.lock();
+        window_state.mouse.refresh_cursor_visibility(window, false);
+      }
+
       let windowpos = lparam.0 as *const WINDOWPOS;
       if (*windowpos).flags & SWP_NOMOVE != SWP_NOMOVE {
         let physical_position = PhysicalPosition::new((*windowpos).x, (*windowpos).y);
@@ -1235,7 +1242,11 @@ unsafe fn public_window_callback_inner<T: 'static>(
 
         let was_outside_window = !w.mouse.cursor_flags().contains(CursorFlags::IN_WINDOW);
         w.mouse
-          .set_cursor_flags(window, |f| f.set(CursorFlags::IN_WINDOW, true))
+          .set_cursor_flags(window, |f| {
+            f.set(CursorFlags::IN_WINDOW, true);
+            f.set(CursorFlags::IN_NON_CLIENT, false);
+            f.set(CursorFlags::COVERED, false);
+          })
           .ok();
         was_outside_window
       };
@@ -1286,10 +1297,14 @@ unsafe fn public_window_callback_inner<T: 'static>(
 
     win32c::WM_MOUSELEAVE => {
       use crate::event::WindowEvent::CursorLeft;
+      let covered = !CursorFlags::is_cursor_over(window);
       {
         let mut w = userdata.window_state.lock();
         w.mouse
-          .set_cursor_flags(window, |f| f.set(CursorFlags::IN_WINDOW, false))
+          .set_cursor_flags(window, |f| {
+            f.set(CursorFlags::IN_WINDOW, false);
+            f.set(CursorFlags::COVERED, covered);
+          })
           .ok();
       }
 
@@ -1300,6 +1315,51 @@ unsafe fn public_window_callback_inner<T: 'static>(
         },
       });
 
+      result = ProcResult::Value(LRESULT(0));
+    }
+
+    // Don't keep the cursor hidden while a modal dialog disables us.
+    win32wm::WM_ENABLE => {
+      let covered = !CursorFlags::is_cursor_over(window);
+      let mut window_state = userdata.window_state.lock();
+      window_state
+        .mouse
+        .refresh_cursor_visibility(window, covered);
+      drop(window_state);
+      result = ProcResult::DefWindowProc;
+    }
+
+    // Show the cursor over the title bar and resize borders, `WM_NCMOUSELEAVE` re-hides it.
+    win32wm::WM_NCMOUSEMOVE => {
+      {
+        let mut w = userdata.window_state.lock();
+        w.mouse
+          .set_cursor_flags(window, |f| f.set(CursorFlags::IN_NON_CLIENT, true))
+          .ok();
+      }
+
+      let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT {
+        cbSize: mem::size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE | TME_NONCLIENT,
+        hwndTrack: window,
+        dwHoverTime: HOVER_DEFAULT,
+      });
+
+      result = ProcResult::DefWindowProc;
+    }
+
+    // Re-hide the cursor if needed.
+    win32wm::WM_NCMOUSELEAVE => {
+      let covered = !CursorFlags::is_cursor_over(window);
+      {
+        let mut w = userdata.window_state.lock();
+        w.mouse
+          .set_cursor_flags(window, |f| {
+            f.set(CursorFlags::IN_NON_CLIENT, false);
+            f.set(CursorFlags::COVERED, covered);
+          })
+          .ok();
+      }
       result = ProcResult::Value(LRESULT(0));
     }
 
@@ -1772,27 +1832,29 @@ unsafe fn public_window_callback_inner<T: 'static>(
     }
 
     win32wm::WM_SETCURSOR => {
-      let set_cursor_to = {
-        let window_state = userdata.window_state.lock();
-        // The return value for the preceding `WM_NCHITTEST` message is conveniently
-        // provided through the low-order word of lParam. We use that here since
-        // `WM_MOUSEMOVE` seems to come after `WM_SETCURSOR` for a given cursor movement.
-        let in_client_area = u32::from(util::LOWORD(lparam.0 as u32)) == HTCLIENT;
-        if in_client_area {
-          Some(window_state.mouse.cursor)
-        } else {
-          None
-        }
-      };
+      let window_state = userdata.window_state.lock();
+      // The low-order word of lParam is the hit-test result, and wParam is the hovered window.
+      // Unless the cursor is hidden, let child windows (e.g. WebView2) set their own cursor.
+      let in_client_area = u32::from(util::LOWORD(lparam.0 as u32)) == HTCLIENT;
+      let is_hidden = window_state
+        .mouse
+        .cursor_flags()
+        .contains(CursorFlags::HIDDEN);
+      let cursor = window_state.mouse.cursor;
+      drop(window_state);
 
-      match set_cursor_to {
-        Some(cursor) => {
-          if let Ok(cursor) = LoadCursorW(None, cursor.to_windows_cursor()) {
-            SetCursor(Some(cursor));
-          }
-          result = ProcResult::Value(LRESULT(0));
-        }
-        None => result = ProcResult::DefWindowProc,
+      let is_cursor_over_foreign_hwnd = HWND(wparam.0 as *mut _) != window;
+
+      if is_hidden && in_client_area {
+        SetCursor(None);
+        result = ProcResult::Value(LRESULT(1));
+      } else if is_cursor_over_foreign_hwnd || !in_client_area {
+        result = ProcResult::DefWindowProc;
+      } else if let Ok(cursor) = LoadCursorW(None, cursor.to_windows_cursor()) {
+        SetCursor(Some(cursor));
+        result = ProcResult::Value(LRESULT(1));
+      } else {
+        result = ProcResult::DefWindowProc;
       }
     }
 
