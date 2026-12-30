@@ -55,6 +55,10 @@ crossbeam-channel = "0.5"
 url = "2"
 dpi = "0.1"
 
+[[test]]
+name = "macos_command_responder_chain"
+harness = false
+
 [dev-dependencies]
 image = "0.25"
 env_logger = "0.11"
