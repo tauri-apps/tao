@@ -70,6 +70,9 @@ bitflags! {
         const GRABBED   = 1 << 0;
         const HIDDEN    = 1 << 1;
         const IN_WINDOW = 1 << 2;
+        /// The cursor is over the non-client area. This can't be derived from the client rect,
+        /// since resize borders of undecorated windows can lie inside of it.
+        const IN_NON_CLIENT = 1 << 3;
     }
 }
 bitflags! {
@@ -533,7 +536,7 @@ impl CursorFlags {
         self.contains(CursorFlags::IN_WINDOW)
       }
     };
-    if cursor_in_client {
+    if cursor_in_client && !self.contains(CursorFlags::IN_NON_CLIENT) {
       util::set_cursor_hidden(self.contains(CursorFlags::HIDDEN));
     } else {
       util::set_cursor_hidden(false);

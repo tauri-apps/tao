@@ -1235,7 +1235,10 @@ unsafe fn public_window_callback_inner<T: 'static>(
 
         let was_outside_window = !w.mouse.cursor_flags().contains(CursorFlags::IN_WINDOW);
         w.mouse
-          .set_cursor_flags(window, |f| f.set(CursorFlags::IN_WINDOW, true))
+          .set_cursor_flags(window, |f| {
+            f.set(CursorFlags::IN_WINDOW, true);
+            f.set(CursorFlags::IN_NON_CLIENT, false);
+          })
           .ok();
         was_outside_window
       };
@@ -1303,13 +1306,13 @@ unsafe fn public_window_callback_inner<T: 'static>(
       result = ProcResult::Value(LRESULT(0));
     }
 
-    // When the cursor moves over non-client area (title bar, resize borders),
-    // refresh cursor visibility so ShowCursor counter is reset appropriately.
-    // Also request WM_NCMOUSELEAVE so we can re-hide when leaving non-client area.
+    // Show the cursor over the title bar and resize borders, `WM_NCMOUSELEAVE` re-hides it.
     win32wm::WM_NCMOUSEMOVE => {
       {
         let mut w = userdata.window_state.lock();
-        w.mouse.set_cursor_flags(window, |f| *f = *f).ok();
+        w.mouse
+          .set_cursor_flags(window, |f| f.set(CursorFlags::IN_NON_CLIENT, true))
+          .ok();
       }
 
       let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT {
@@ -1322,12 +1325,13 @@ unsafe fn public_window_callback_inner<T: 'static>(
       result = ProcResult::DefWindowProc;
     }
 
-    // When the cursor leaves non-client area (returns to client area or leaves window),
-    // refresh cursor visibility to re-apply ShowCursor(FALSE) if needed.
+    // Re-hide the cursor if needed.
     win32wm::WM_NCMOUSELEAVE => {
       {
         let mut w = userdata.window_state.lock();
-        w.mouse.set_cursor_flags(window, |f| *f = *f).ok();
+        w.mouse
+          .set_cursor_flags(window, |f| f.set(CursorFlags::IN_NON_CLIENT, false))
+          .ok();
       }
       result = ProcResult::Value(LRESULT(0));
     }
