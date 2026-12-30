@@ -23,6 +23,7 @@ Run the `cargo run --example <file_name>` to see how each example works.
 - `mouse_wheel`: get the difference in scrolling state (MouseScrollDelta) in pixel or line.
 - `multithreaded`: same as multiwindow but multithreaded.
 - `multiwindow`: create multiple windows
+- `nonactivating_panel`: a macOS panel that takes clicks and keys without activating the application.
 - `parentwindow`: a window inside another window.
 - `reopen_event`: handle click on dock icon on macOS
 - `resizable`: allow resizing window or not.
