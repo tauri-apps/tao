@@ -1802,10 +1802,8 @@ unsafe fn public_window_callback_inner<T: 'static>(
 
     win32wm::WM_SETCURSOR => {
       let window_state = userdata.window_state.lock();
-      // The low-order word of lParam contains the hit-test result (e.g., HTCLIENT).
-      // Additionally, wParam contains the HWND under the cursor. If it is not
-      // our own window (e.g., it's a child window like WebView2), we delegate
-      // to DefWindowProc to avoid overwriting its cursor settings.
+      // The low-order word of lParam is the hit-test result, and wParam is the hovered window.
+      // Unless the cursor is hidden, let child windows (e.g. WebView2) set their own cursor.
       let in_client_area = u32::from(util::LOWORD(lparam.0 as u32)) == HTCLIENT;
       let is_hidden = window_state
         .mouse

@@ -223,6 +223,18 @@ impl MouseProperties {
       }
     }
 
+    // `WM_SETCURSOR` sets a null cursor while hidden, and we won't get another one
+    // until the mouse moves, so restore the cursor icon here.
+    let shown =
+      old_flags.contains(CursorFlags::HIDDEN) && !self.cursor_flags.contains(CursorFlags::HIDDEN);
+    if shown {
+      unsafe {
+        if GetCursor().is_invalid() {
+          SetCursor(LoadCursorW(None, self.cursor.to_windows_cursor()).ok());
+        }
+      }
+    }
+
     Ok(())
   }
 }
