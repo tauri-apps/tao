@@ -13,8 +13,8 @@ use objc2::{
   ClassType, MainThreadMarker,
 };
 use objc2_ui_kit::{
-  UIApplication, UISceneActivationRequestOptions, UISceneConfiguration, UISceneSession,
-  UISceneSessionActivationRequest,
+  UIApplication, UIScene, UISceneActivationRequestOptions, UISceneConfiguration, UISceneSession,
+  UISceneSessionActivationRequest, UISceneWillConnectNotification,
 };
 
 use crate::{
@@ -619,11 +619,31 @@ pub unsafe fn create_window(
 }
 
 pub fn create_delegate_class() {
-  extern "C-unwind" fn did_finish_launching(_: &Object, _: Sel, _: id, _: id) -> BOOL {
+  extern "C-unwind" fn did_finish_launching(this: &Object, _: Sel, _: id, _: id) -> BOOL {
     unsafe {
+      // scenes connect after the app finished launching
+      let center: id = msg_send![class!(NSNotificationCenter), defaultCenter];
+      let () = msg_send![
+        center,
+        addObserver: this,
+        selector: sel!(taoSceneWillConnect:),
+        name: UISceneWillConnectNotification,
+        object: nil,
+      ];
+
       app_state::did_finish_launching();
     }
     YES
+  }
+
+  // posted right after `scene:willConnectToSession:options:` is sent to the scene delegate
+  extern "C-unwind" fn scene_will_connect(_: &Object, _: Sel, notification: id) {
+    unsafe {
+      let scene: Option<Retained<UIScene>> = msg_send![notification, object];
+      if let Some(scene) = scene {
+        super::scene::adopt_restored_scene(&scene);
+      }
+    }
   }
 
   extern "C-unwind" fn configuration_for_connecting_scene_session(
@@ -774,6 +794,11 @@ pub fn create_delegate_class() {
     decl.add_method(
       sel!(application:configurationForConnectingSceneSession:options:),
       configuration_for_connecting_scene_session as extern "C-unwind" fn(_, _, _, _, _) -> _,
+    );
+
+    decl.add_method(
+      sel!(taoSceneWillConnect:),
+      scene_will_connect as extern "C-unwind" fn(_, _, _),
     );
 
     decl.add_method(
