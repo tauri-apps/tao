@@ -2,14 +2,13 @@
 // Copyright 2021-2023 Tauri Programme within The Commons Conservancy
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{collections::HashSet, ffi::c_void, os::raw::c_ushort, sync::Mutex};
+use std::{collections::HashSet, os::raw::c_ushort, ptr::NonNull, sync::Mutex};
 
-use objc2::{msg_send, rc::Retained};
+use objc2::rc::Retained;
 use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSWindow};
-use once_cell::sync::Lazy;
+use std::sync::LazyLock;
 
-use core_foundation::{base::CFRelease, data::CFDataGetBytePtr};
-use objc2_foundation::NSString;
+use objc2_core_foundation::{CFData, CFRetained};
 
 use crate::{
   dpi::LogicalSize,
@@ -18,7 +17,8 @@ use crate::{
   platform_impl::platform::{ffi, util::Never},
 };
 
-static KEY_STRINGS: Lazy<Mutex<HashSet<&'static str>>> = Lazy::new(|| Mutex::new(HashSet::new()));
+static KEY_STRINGS: LazyLock<Mutex<HashSet<&'static str>>> =
+  LazyLock::new(|| Mutex::new(HashSet::new()));
 
 fn insert_or_get_key_str(string: String) -> &'static str {
   let mut string_set = KEY_STRINGS.lock().unwrap();
@@ -55,29 +55,27 @@ pub struct KeyEventExtra {
 }
 
 pub fn get_modifierless_char(scancode: u16) -> Key<'static> {
-  let mut string = [0; 16];
-  let input_source;
-  let layout;
-  unsafe {
-    input_source = ffi::TISCopyCurrentKeyboardLayoutInputSource();
-    if input_source.is_null() {
-      log::error!("`TISCopyCurrentKeyboardLayoutInputSource` returned null ptr");
-      return Key::Unidentified(NativeKeyCode::MacOS(scancode));
-    }
-    let layout_data =
-      ffi::TISGetInputSourceProperty(input_source, ffi::kTISPropertyUnicodeKeyLayoutData);
-    if layout_data.is_null() {
-      CFRelease(input_source as *mut c_void);
-      log::error!("`TISGetInputSourceProperty` returned null ptr");
-      return Key::Unidentified(NativeKeyCode::MacOS(scancode));
-    }
-    layout = CFDataGetBytePtr(layout_data) as *const ffi::UCKeyboardLayout;
-  }
+  let input_source = unsafe { ffi::TISCopyCurrentKeyboardLayoutInputSource() };
+  let Some(ptr) = NonNull::new(input_source) else {
+    log::error!("`TISCopyCurrentKeyboardLayoutInputSource` returned null ptr");
+    return Key::Unidentified(NativeKeyCode::MacOS(scancode));
+  };
+  let input_source = unsafe { CFRetained::from_raw(ptr) };
+
+  let layout_data =
+    unsafe { ffi::TISGetInputSourceProperty(&input_source, ffi::kTISPropertyUnicodeKeyLayoutData) };
+  let Some(layout_data) = (unsafe { layout_data.cast::<CFData>().as_ref() }) else {
+    log::error!("`TISGetInputSourceProperty` returned null ptr");
+    return Key::Unidentified(NativeKeyCode::MacOS(scancode));
+  };
+
+  let layout = layout_data.byte_ptr().cast();
   let keyboard_type = unsafe { ffi::LMGetKbdType() };
 
   let mut result_len = 0;
   let mut dead_keys = 0;
   let modifiers = 0;
+  let mut string = [0; 16];
   let translate_result = unsafe {
     ffi::UCKeyTranslate(
       layout,
@@ -92,9 +90,6 @@ pub fn get_modifierless_char(scancode: u16) -> Key<'static> {
       string.as_mut_ptr(),
     )
   };
-  unsafe {
-    CFRelease(input_source as *mut c_void);
-  }
   if translate_result != 0 {
     log::error!(
       "`UCKeyTranslate` returned with the non-zero value: {}",
@@ -111,7 +106,7 @@ pub fn get_modifierless_char(scancode: u16) -> Key<'static> {
 }
 
 fn get_logical_key_char(ns_event: &NSEvent, modifierless_chars: &str) -> Key<'static> {
-  let characters: Retained<NSString> = unsafe { msg_send![ns_event, charactersIgnoringModifiers] };
+  let characters = ns_event.charactersIgnoringModifiers().unwrap_or_default();
   let string = characters.to_string();
   if string.is_empty() {
     // Probably a dead key
@@ -139,7 +134,7 @@ pub fn create_key_event(
     if key_override.is_some() {
       None
     } else {
-      let characters: Retained<NSString> = unsafe { msg_send![ns_event, characters] };
+      let characters = ns_event.characters().unwrap_or_default();
       let characters = characters.to_string();
       if characters.is_empty() {
         None
@@ -162,7 +157,7 @@ pub fn create_key_event(
     //#[cfg(debug_assertions)] println!("Couldn't get key from code: {:?}", physical_key);
     key_without_modifiers = get_modifierless_char(scancode);
 
-    let modifiers = unsafe { NSEvent::modifierFlags(ns_event) };
+    let modifiers = NSEvent::modifierFlags(ns_event);
     let has_alt = modifiers.contains(NSEventModifierFlags::Option);
     let has_ctrl = modifiers.contains(NSEventModifierFlags::Control);
     if has_alt || has_ctrl || text_with_all_modifiers.is_none() || !is_press {
@@ -304,7 +299,7 @@ pub fn extra_function_key_to_code(scancode: u16, string: &str) -> KeyCode {
 }
 
 pub fn event_mods(event: &NSEvent) -> ModifiersState {
-  let flags = unsafe { NSEvent::modifierFlags(event) };
+  let flags = NSEvent::modifierFlags(event);
   let mut m = ModifiersState::empty();
   m.set(
     ModifiersState::SHIFT,
@@ -330,5 +325,5 @@ pub fn get_scancode(event: &NSEvent) -> c_ushort {
   // and there is no easy way to navtively retrieve the layout-dependent character.
   // In tao, we use keycode to refer to the key's character, and so this function aligns
   // AppKit's terminology with ours.
-  unsafe { msg_send![event, keyCode] }
+  event.keyCode()
 }

@@ -77,24 +77,6 @@ pub enum Event<'a, T: 'static> {
   /// Emitted when an event is sent from [`EventLoopProxy::send_event`](crate::event_loop::EventLoopProxy::send_event)
   UserEvent(T),
 
-  /// Emitted when the application has been suspended.
-  ///
-  /// ## Platform-specific
-  ///
-  /// - **Android**: This is triggered by `onPause` method of the Activity.
-  /// - **iOS**: This is triggered by `applicationWillResignActive` method of the UIApplicationDelegate.
-  /// - **Linux / macOS / Windows**: Unsupported.
-  Suspended,
-
-  /// Emitted when the application has been resumed.
-  ///
-  /// ## Platform-specific
-  ///
-  /// - **Android**: This is triggered by `onResume` method of the Activity. The first onResume() is ignored to match the iOS implementation, since that is called on activity creation.
-  /// - **iOS**: This is triggered by `applicationWillEnterForeground` method of the UIApplicationDelegate.
-  /// - **Linux / macOS / Windows**: Unsupported.
-  Resumed,
-
   /// Emitted when all of the event loop's input events have been processed and redraw processing
   /// is about to begin.
   ///
@@ -141,7 +123,7 @@ pub enum Event<'a, T: 'static> {
 
   /// Emitted when the event loop is being shut down.
   ///
-  /// This is irreversable - if this event is emitted, it is guaranteed to be the last event that
+  /// This is irreversible - if this event is emitted, it is guaranteed to be the last event that
   /// gets emitted. You generally want to treat this as an "do on quit" event.
   LoopDestroyed,
 
@@ -169,6 +151,23 @@ pub enum Event<'a, T: 'static> {
     /// This lets you determine why the scene was requested.
     options: objc2::rc::Retained<objc2_ui_kit::UISceneConnectionOptions>,
   },
+
+  /// Emitted when the system created an activity that is not attached to any window.
+  ///
+  /// This happens when the app is launched again while its process is still alive
+  /// but all of its activities were destroyed - for instance when a foreground service keeps
+  /// the process running after the user removed the app from the recents screen.
+  /// Create a [`Window`](crate::window::Window) to claim the activity, otherwise it stays blank.
+  ///
+  /// Not emitted for the activity that launched the app, for activities created by `Window::new`
+  /// or for activities that are recreated due to a configuration change.
+  #[cfg(target_os = "android")]
+  ActivityRequested {
+    /// Identifier of the activity, see [`WindowBuilderExtAndroid::with_activity_id`](crate::platform::android::WindowBuilderExtAndroid::with_activity_id).
+    activity_id: i32,
+    /// Name of the activity class, relative to the app package.
+    activity_name: String,
+  },
 }
 
 impl<T: Clone> Clone for Event<'static, T> {
@@ -189,8 +188,6 @@ impl<T: Clone> Clone for Event<'static, T> {
       RedrawRequested(wid) => RedrawRequested(*wid),
       RedrawEventsCleared => RedrawEventsCleared,
       LoopDestroyed => LoopDestroyed,
-      Suspended => Suspended,
-      Resumed => Resumed,
       Opened { urls } => Opened { urls: urls.clone() },
       Reopen {
         has_visible_windows,
@@ -201,6 +198,14 @@ impl<T: Clone> Clone for Event<'static, T> {
       SceneRequested { scene, options } => SceneRequested {
         scene: scene.clone(),
         options: options.clone(),
+      },
+      #[cfg(target_os = "android")]
+      ActivityRequested {
+        activity_id,
+        activity_name,
+      } => ActivityRequested {
+        activity_id: *activity_id,
+        activity_name: activity_name.clone(),
       },
     }
   }
@@ -218,8 +223,6 @@ impl<'a, T> Event<'a, T> {
       RedrawRequested(wid) => Ok(RedrawRequested(wid)),
       RedrawEventsCleared => Ok(RedrawEventsCleared),
       LoopDestroyed => Ok(LoopDestroyed),
-      Suspended => Ok(Suspended),
-      Resumed => Ok(Resumed),
       Opened { urls } => Ok(Opened { urls }),
       Reopen {
         has_visible_windows,
@@ -228,6 +231,14 @@ impl<'a, T> Event<'a, T> {
       }),
       #[cfg(target_os = "ios")]
       SceneRequested { scene, options } => Ok(SceneRequested { scene, options }),
+      #[cfg(target_os = "android")]
+      ActivityRequested {
+        activity_id,
+        activity_name,
+      } => Ok(ActivityRequested {
+        activity_id,
+        activity_name,
+      }),
     }
   }
 
@@ -246,8 +257,6 @@ impl<'a, T> Event<'a, T> {
       RedrawRequested(wid) => Some(RedrawRequested(wid)),
       RedrawEventsCleared => Some(RedrawEventsCleared),
       LoopDestroyed => Some(LoopDestroyed),
-      Suspended => Some(Suspended),
-      Resumed => Some(Resumed),
       Opened { urls } => Some(Opened { urls }),
       Reopen {
         has_visible_windows,
@@ -256,6 +265,14 @@ impl<'a, T> Event<'a, T> {
       }),
       #[cfg(target_os = "ios")]
       SceneRequested { scene, options } => Some(SceneRequested { scene, options }),
+      #[cfg(target_os = "android")]
+      ActivityRequested {
+        activity_id,
+        activity_name,
+      } => Some(ActivityRequested {
+        activity_id,
+        activity_name,
+      }),
     }
   }
 }
@@ -300,7 +317,7 @@ pub enum WindowEvent<'a> {
   ///
   /// ## Platform-specific
   ///
-  /// - **Linux(Wayland)**: will always be (0, 0) since Wayland doesn't support a global cordinate system.
+  /// - **Linux(Wayland)**: will always be (0, 0) since Wayland doesn't support a global coordinate system.
   Moved(PhysicalPosition<i32>),
 
   /// The window has been requested to close.
@@ -313,6 +330,40 @@ pub enum WindowEvent<'a> {
   /// - **Windows / Linux:** Only fired if the [`crate::window::Window`] is dropped.
   /// - **macOS:** Fired if the [`crate::window::Window`] is dropped or the dock `Quit` item is clicked.
   Destroyed,
+
+  /// The window has been started.
+  ///
+  /// ## Platform-specific
+  ///
+  /// - **Android**: This is triggered by `onStart` method of the Activity.
+  /// - **Linux / macOS / iOS / Windows**: Unsupported.
+  Started,
+
+  /// The window has been suspended.
+  ///
+  /// ## Platform-specific
+  ///
+  /// - **Android**: This is triggered by `onPause` method of the Activity.
+  /// - **iOS**: This is triggered by `applicationWillResignActive` method of the UIApplicationDelegate.
+  /// - **Linux / macOS / Windows**: Unsupported.
+  Suspended,
+
+  /// The window has been resumed.
+  ///
+  /// ## Platform-specific
+  ///
+  /// - **Android**: This is triggered by `onResume` method of the Activity. The first onResume() is ignored to match the iOS implementation, since that is called on activity creation.
+  /// - **iOS**: This is triggered by `applicationWillEnterForeground` method of the UIApplicationDelegate.
+  /// - **Linux / macOS / Windows**: Unsupported.
+  Resumed,
+
+  /// The window has been stopped.
+  ///
+  /// ## Platform-specific
+  ///
+  /// - **Android**: This is triggered by `onStop` method of the Activity.
+  /// - **Linux / macOS / iOS / Windows**: Unsupported.
+  Stopped,
 
   /// A file has been dropped into the window.
   ///
@@ -467,6 +518,10 @@ impl Clone for WindowEvent<'static> {
       Moved(pos) => Moved(*pos),
       CloseRequested => CloseRequested,
       Destroyed => Destroyed,
+      Started => Started,
+      Suspended => Suspended,
+      Resumed => Resumed,
+      Stopped => Stopped,
       DroppedFile(file) => DroppedFile(file.clone()),
       HoveredFile(file) => HoveredFile(file.clone()),
       HoveredFileCancelled => HoveredFileCancelled,
@@ -559,6 +614,10 @@ impl<'a> WindowEvent<'a> {
       Moved(position) => Some(Moved(position)),
       CloseRequested => Some(CloseRequested),
       Destroyed => Some(Destroyed),
+      Started => Some(Started),
+      Suspended => Some(Suspended),
+      Resumed => Some(Resumed),
+      Stopped => Some(Stopped),
       DroppedFile(file) => Some(DroppedFile(file)),
       HoveredFile(file) => Some(HoveredFile(file)),
       HoveredFileCancelled => Some(HoveredFileCancelled),

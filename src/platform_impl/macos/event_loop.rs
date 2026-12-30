@@ -10,14 +10,19 @@ use std::{
   mem,
   os::raw::c_void,
   panic::{catch_unwind, resume_unwind, RefUnwindSafe, UnwindSafe},
-  process, ptr,
+  process,
   rc::{Rc, Weak},
 };
 
 use crossbeam_channel::{self as channel, Receiver, Sender};
-use objc2::{msg_send, rc::Retained};
-use objc2_app_kit::{NSApp, NSApplication, NSEventModifierFlags, NSEventSubtype, NSEventType};
-use objc2_foundation::{MainThreadMarker, NSAutoreleasePool, NSInteger, NSPoint, NSTimeInterval};
+use objc2::{msg_send, rc::Retained, runtime::ProtocolObject, ClassType};
+use objc2_app_kit::{
+  NSApp, NSApplication, NSEvent, NSEventModifierFlags, NSEventSubtype, NSEventType,
+};
+use objc2_core_foundation::{
+  kCFRunLoopCommonModes, CFIndex, CFRetained, CFRunLoop, CFRunLoopSource, CFRunLoopSourceContext,
+};
+use objc2_foundation::{MainThreadMarker, NSAutoreleasePool, NSPoint};
 
 use crate::{
   dpi::PhysicalPosition,
@@ -27,20 +32,19 @@ use crate::{
   monitor::MonitorHandle as RootMonitorHandle,
   platform_impl::{
     platform::{
-      app::APP_CLASS,
-      app_delegate::APP_DELEGATE_CLASS,
+      app::TaoApp,
+      app_delegate::AppDelegate,
       app_state::AppState,
-      ffi::{id, nil, YES},
       monitor::{self, MonitorHandle},
-      observer::*,
-      util::{self, IdRef},
+      observer::setup_control_flow_observers,
+      util,
     },
     set_badge_label, set_progress_indicator,
   },
   window::{ProgressBarState, Theme},
 };
 
-use super::window::set_ns_theme;
+use super::window_delegate::set_ns_theme;
 
 #[derive(Default)]
 pub struct PanicInfo {
@@ -140,7 +144,7 @@ impl<T: 'static> EventLoopWindowTarget<T> {
 }
 
 pub struct EventLoop<T: 'static> {
-  pub(crate) delegate: IdRef,
+  pub(crate) delegate: Retained<AppDelegate>,
 
   window_target: Rc<RootWindowTarget<T>>,
   panic_info: Rc<PanicInfo>,
@@ -163,19 +167,18 @@ impl<T> EventLoop<T> {
     setup_control_flow_observers(Rc::downgrade(&panic_info));
 
     let delegate = unsafe {
-      if !util::is_main_thread() {
-        panic!("On macOS, `EventLoop` must be created on the main thread!");
-      }
+      let mtm =
+        MainThreadMarker::new().expect("on macOS, `EventLoop` must be created on the main thread!");
 
       // This must be done before `NSApp()` (equivalent to sending
       // `sharedApplication`) is called anywhere else, or we'll end up
       // with the wrong `NSApplication` class and the wrong thread could
       // be marked as main.
-      let app: id = msg_send![APP_CLASS.0, sharedApplication];
+      let app: Retained<NSApplication> = msg_send![TaoApp::class(), sharedApplication];
 
-      let delegate = IdRef::new(msg_send![APP_DELEGATE_CLASS.0, new]);
+      let delegate = AppDelegate::new(mtm);
       let _pool = NSAutoreleasePool::new();
-      let _: () = msg_send![app, setDelegate:*delegate];
+      app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
       delegate
     };
 
@@ -231,7 +234,7 @@ impl<T> EventLoop<T> {
       mem::drop(callback);
 
       AppState::set_callback(weak_cb, Rc::clone(&self.window_target));
-      let () = msg_send![&app, run];
+      app.run();
 
       if let Some(panic) = self.panic_info.take() {
         drop(self._callback.take());
@@ -250,21 +253,21 @@ impl<T> EventLoop<T> {
 }
 
 #[inline]
-pub unsafe fn post_dummy_event(target: &NSApplication) {
-  let event_class = class!(NSEvent);
-  let dummy_event: id = msg_send![
-      event_class,
-      otherEventWithType: NSEventType::ApplicationDefined,
-      location: NSPoint::new(0.0, 0.0),
-      modifierFlags: NSEventModifierFlags::empty(),
-      timestamp: 0 as NSTimeInterval,
-      windowNumber: 0 as NSInteger,
-      context: nil,
-      subtype: NSEventSubtype::WindowExposed,
-      data1: 0 as NSInteger,
-      data2: 0 as NSInteger,
-  ];
-  let () = msg_send![target, postEvent: dummy_event, atStart: YES];
+pub fn post_dummy_event(target: &NSApplication) {
+  let dummy_event =
+    NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
+      NSEventType::ApplicationDefined,
+      NSPoint::new(0.0, 0.0),
+      NSEventModifierFlags::empty(),
+      0.0,
+      0,
+      None,
+      NSEventSubtype::WindowExposed.0,
+      0,
+      0,
+    )
+    .unwrap();
+  target.postEvent_atStart(&dummy_event, true);
 }
 
 /// Catches panics that happen inside `f` and when a panic
@@ -286,9 +289,10 @@ pub fn stop_app_on_panic<F: FnOnce() -> R + UnwindSafe, R>(
         panic_info.set_panic(e);
       }
       unsafe {
-        let app_class = class!(NSApplication);
-        let app: Retained<NSApplication> = msg_send![app_class, sharedApplication];
-        let () = msg_send![&app, stop: nil];
+        // SAFETY: TODO.
+        let mtm = MainThreadMarker::new_unchecked();
+        let app = NSApplication::sharedApplication(mtm);
+        app.stop(None);
 
         // Posting a dummy event to get `stop` to take effect immediately.
         // See: https://stackoverflow.com/questions/48041279/stopping-the-nsapplication-main-event-loop/48064752#48064752
@@ -301,19 +305,11 @@ pub fn stop_app_on_panic<F: FnOnce() -> R + UnwindSafe, R>(
 
 pub struct Proxy<T> {
   sender: Sender<T>,
-  source: CFRunLoopSourceRef,
+  source: CFRetained<CFRunLoopSource>,
 }
 
 unsafe impl<T: Send> Send for Proxy<T> {}
 unsafe impl<T: Send> Sync for Proxy<T> {}
-
-impl<T> Drop for Proxy<T> {
-  fn drop(&mut self) {
-    unsafe {
-      CFRelease(self.source as _);
-    }
-  }
-}
 
 impl<T> Clone for Proxy<T> {
   fn clone(&self) -> Self {
@@ -325,16 +321,16 @@ impl<T> Proxy<T> {
   fn new(sender: Sender<T>) -> Self {
     unsafe {
       // just wake up the eventloop
-      extern "C" fn event_loop_proxy_handler(_: *mut c_void) {}
+      extern "C-unwind" fn event_loop_proxy_handler(_: *mut c_void) {}
 
       // adding a Source to the main CFRunLoop lets us wake it up and
       // process user events through the normal OS EventLoop mechanisms.
-      let rl = CFRunLoopGetMain();
+      let rl = CFRunLoop::main().unwrap();
       let mut context: CFRunLoopSourceContext = mem::zeroed();
       context.perform = Some(event_loop_proxy_handler);
-      let source = CFRunLoopSourceCreate(ptr::null_mut(), CFIndex::MAX - 1, &mut context);
-      CFRunLoopAddSource(rl, source, kCFRunLoopCommonModes);
-      CFRunLoopWakeUp(rl);
+      let source = CFRunLoopSource::new(None, CFIndex::MAX - 1, &mut context).unwrap();
+      rl.add_source(Some(&source), kCFRunLoopCommonModes);
+      rl.wake_up();
 
       Proxy { sender, source }
     }
@@ -345,12 +341,9 @@ impl<T> Proxy<T> {
       .sender
       .send(event)
       .map_err(|channel::SendError(x)| EventLoopClosed(x))?;
-    unsafe {
-      // let the main thread know there's a new event
-      CFRunLoopSourceSignal(self.source);
-      let rl = CFRunLoopGetMain();
-      CFRunLoopWakeUp(rl);
-    }
+    // let the main thread know there's a new event
+    self.source.signal();
+    CFRunLoop::main().unwrap().wake_up();
     Ok(())
   }
 }

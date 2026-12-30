@@ -6,8 +6,6 @@
 
 use std::os::raw::c_void;
 
-use objc2_foundation::NSObject;
-
 use crate::{
   dpi::{LogicalSize, Position},
   event_loop::{EventLoop, EventLoopWindowTarget},
@@ -340,29 +338,32 @@ impl<T> EventLoopExtMacOS for EventLoop<T> {
   #[inline]
   fn set_activation_policy(&mut self, activation_policy: ActivationPolicy) {
     unsafe {
-      get_aux_state_mut(&**self.event_loop.delegate).activation_policy = activation_policy;
+      get_aux_state_mut(&*self.event_loop.delegate).activation_policy = activation_policy;
     }
   }
 
   #[inline]
   fn set_dock_visibility(&mut self, visible: bool) {
     unsafe {
-      get_aux_state_mut(&**self.event_loop.delegate).dock_visibility = visible;
+      get_aux_state_mut(&*self.event_loop.delegate).dock_visibility = visible;
     }
   }
 
   #[inline]
   fn set_activate_ignoring_other_apps(&mut self, ignore: bool) {
     unsafe {
-      get_aux_state_mut(&**self.event_loop.delegate).activate_ignoring_other_apps = ignore;
+      get_aux_state_mut(&*self.event_loop.delegate).activate_ignoring_other_apps = ignore;
     }
   }
 }
 
 /// Additional methods on `MonitorHandle` that are specific to MacOS.
 pub trait MonitorHandleExtMacOS {
-  /// Returns the identifier of the monitor for Cocoa.
+  /// Returns the current identifier of the monitor for Cocoa, or `0` if a known monitor is offline.
   fn native_id(&self) -> u32;
+
+  // TODO: Document the lifetime of the borrowed NSScreen pointer.
+  // https://github.com/tauri-apps/tao/pull/1367#discussion_r4677428373
   /// Returns a pointer to the NSScreen representing this monitor.
   fn ns_screen(&self) -> Option<*mut c_void>;
 }
@@ -374,10 +375,14 @@ impl MonitorHandleExtMacOS for MonitorHandle {
   }
 
   fn ns_screen(&self) -> Option<*mut c_void> {
+    // TODO: `NSScreen::screens` likely requires the main thread; winit doesn't
+    // check here either, worth discussing with them upstream.
+    // SAFETY: We only use the marker to get a pointer
+    let mtm = unsafe { objc2_foundation::MainThreadMarker::new_unchecked() };
     self
       .inner
-      .ns_screen()
-      .map(|s| objc2::rc::Retained::into_raw(s) as *mut c_void)
+      .ns_screen(mtm)
+      .map(|s| objc2::rc::Retained::as_ptr(&s) as _)
   }
 }
 
@@ -416,7 +421,7 @@ impl<T> EventLoopWindowTargetExtMacOS for EventLoopWindowTarget<T> {
   fn show_application(&self) {
     // TODO: Safety.
     let mtm = unsafe { objc2_foundation::MainThreadMarker::new_unchecked() };
-    unsafe { objc2_app_kit::NSApplication::sharedApplication(mtm).unhide(None) }
+    objc2_app_kit::NSApplication::sharedApplication(mtm).unhide(None)
   }
 
   fn hide_other_applications(&self) {
@@ -445,7 +450,7 @@ impl<T> EventLoopWindowTargetExtMacOS for EventLoopWindowTarget<T> {
       let mtm = objc2_foundation::MainThreadMarker::new_unchecked();
       objc2_app_kit::NSApplication::sharedApplication(mtm)
         .delegate()
-        .map(|delegate| delegate.downcast::<NSObject>())
+        .map(|delegate| delegate.downcast())
     }) else {
       return;
     };

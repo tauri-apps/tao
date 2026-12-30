@@ -63,6 +63,11 @@ pub struct ProgressBarState {
 ///     }
 /// });
 /// ```
+///
+/// ## Platform-specific
+///
+/// - **Android:** Dropping the window does not finish its `Activity`. The activity stays open
+///   and is released so it can be claimed by a new window.
 pub struct Window {
   pub(crate) window: platform_impl::Window,
 }
@@ -606,6 +611,10 @@ impl WindowBuilder {
   /// Builds the window.
   ///
   /// Possible causes of error include denied permission, incompatible system, and lack of memory.
+  ///
+  /// ## Platform-specific
+  ///
+  /// - **Android:** This claims the next currently open `Activity` if not called with `WindowBuilderExtAndroid::with_activity_name`
   #[inline]
   pub fn build<T: 'static>(
     self,
@@ -718,7 +727,7 @@ impl Window {
   /// - **iOS:** Can only be called on the main thread. Returns the top left coordinates of the
   ///   window in the screen space coordinate system.
   /// - **Android:** Always returns [`NotSupportedError`].
-  /// - **Linux(Wayland)**: Has no effect, since Wayland doesn't support a global cordinate system
+  /// - **Linux(Wayland)**: Has no effect, since Wayland doesn't support a global coordinate system
   #[inline]
   pub fn outer_position(&self) -> Result<PhysicalPosition<i32>, NotSupportedError> {
     self.window.outer_position()
@@ -828,7 +837,7 @@ impl Window {
   ///
   /// ## Platform-specific
   ///
-  /// - **iOS / Android:** Unsupported. Returns ane empty string.
+  /// - **iOS / Android:** Unsupported. Returns an empty string.
   #[inline]
   pub fn title(&self) -> String {
     self.window.title()
@@ -1662,6 +1671,14 @@ pub enum ResizeDirection {
   West,
 }
 
+#[cfg(any(
+  target_os = "windows",
+  target_os = "linux",
+  target_os = "dragonfly",
+  target_os = "freebsd",
+  target_os = "netbsd",
+  target_os = "openbsd"
+))]
 pub(crate) fn hit_test(
   (left, top, right, bottom): (i32, i32, i32, i32),
   cx: i32,

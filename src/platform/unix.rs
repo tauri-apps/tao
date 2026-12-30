@@ -119,11 +119,11 @@ pub trait WindowBuilderExtUnix {
   fn with_skip_taskbar(self, skip: bool) -> WindowBuilder;
   /// Set this window as a transient dialog for `parent`
   /// <https://gtk-rs.org/gtk3-rs/stable/latest/docs/gdk/struct.Window.html#method.set_transient_for>
-  fn with_transient_for(self, parent: &impl gtk::glib::IsA<gtk::Window>) -> WindowBuilder;
+  fn with_transient_for(self, parent: &impl gtk::glib::object::IsA<gtk::Window>) -> WindowBuilder;
 
   /// Whether to enable or disable the internal draw for transparent window.
   ///
-  /// When tranparent attribute is enabled, we will call `connect_draw` and draw a transparent background.
+  /// When transparent attribute is enabled, we will call `connect_draw` and draw a transparent background.
   /// For anyone who wants to draw the background themselves, set this to `false`.
   /// Default is `true`.
   fn with_transparent_draw(self, draw: bool) -> WindowBuilder;
@@ -138,7 +138,7 @@ pub trait WindowBuilderExtUnix {
   /// Default is `false` but is always `true` if [`WindowAttributes::transparent`](crate::window::WindowAttributes::transparent) is `true`
   fn with_rgba_visual(self, rgba_visual: bool) -> WindowBuilder;
 
-  /// Wether to set this window as app paintable
+  /// Whether to set this window as app paintable
   ///
   /// <https://docs.gtk.org/gtk3/method.Widget.set_app_paintable.html>
   ///
@@ -163,8 +163,11 @@ impl WindowBuilderExtUnix for WindowBuilder {
     self
   }
 
-  fn with_transient_for(mut self, parent: &impl gtk::glib::IsA<gtk::Window>) -> WindowBuilder {
-    use gtk::glib::Cast;
+  fn with_transient_for(
+    mut self,
+    parent: &impl gtk::glib::object::IsA<gtk::Window>,
+  ) -> WindowBuilder {
+    use gtk::glib::object::Cast;
     self.platform_specific.parent = Parent::ChildOf(parent.clone().upcast());
     self
   }
