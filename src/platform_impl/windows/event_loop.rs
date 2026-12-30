@@ -1150,8 +1150,8 @@ unsafe fn public_window_callback_inner<T: 'static>(
       // The window can move under a still cursor (e.g. Win+Up) without us getting mouse messages.
       // Skip if another window is hovered, since cursor visibility is shared within the thread.
       if CursorFlags::is_cursor_over(window) {
-        let window_state = userdata.window_state.lock();
-        window_state.mouse.refresh_cursor_visibility(window);
+        let mut window_state = userdata.window_state.lock();
+        window_state.mouse.refresh_cursor_visibility(window, false);
       }
 
       let windowpos = lparam.0 as *const WINDOWPOS;
@@ -1245,6 +1245,7 @@ unsafe fn public_window_callback_inner<T: 'static>(
           .set_cursor_flags(window, |f| {
             f.set(CursorFlags::IN_WINDOW, true);
             f.set(CursorFlags::IN_NON_CLIENT, false);
+            f.set(CursorFlags::COVERED, false);
           })
           .ok();
         was_outside_window
@@ -1296,10 +1297,14 @@ unsafe fn public_window_callback_inner<T: 'static>(
 
     win32c::WM_MOUSELEAVE => {
       use crate::event::WindowEvent::CursorLeft;
+      let covered = !CursorFlags::is_cursor_over(window);
       {
         let mut w = userdata.window_state.lock();
         w.mouse
-          .set_cursor_flags(window, |f| f.set(CursorFlags::IN_WINDOW, false))
+          .set_cursor_flags(window, |f| {
+            f.set(CursorFlags::IN_WINDOW, false);
+            f.set(CursorFlags::COVERED, covered);
+          })
           .ok();
       }
 
@@ -1311,6 +1316,17 @@ unsafe fn public_window_callback_inner<T: 'static>(
       });
 
       result = ProcResult::Value(LRESULT(0));
+    }
+
+    // Don't keep the cursor hidden while a modal dialog disables us.
+    win32wm::WM_ENABLE => {
+      let covered = !CursorFlags::is_cursor_over(window);
+      let mut window_state = userdata.window_state.lock();
+      window_state
+        .mouse
+        .refresh_cursor_visibility(window, covered);
+      drop(window_state);
+      result = ProcResult::DefWindowProc;
     }
 
     // Show the cursor over the title bar and resize borders, `WM_NCMOUSELEAVE` re-hides it.
@@ -1334,10 +1350,14 @@ unsafe fn public_window_callback_inner<T: 'static>(
 
     // Re-hide the cursor if needed.
     win32wm::WM_NCMOUSELEAVE => {
+      let covered = !CursorFlags::is_cursor_over(window);
       {
         let mut w = userdata.window_state.lock();
         w.mouse
-          .set_cursor_flags(window, |f| f.set(CursorFlags::IN_NON_CLIENT, false))
+          .set_cursor_flags(window, |f| {
+            f.set(CursorFlags::IN_NON_CLIENT, false);
+            f.set(CursorFlags::COVERED, covered);
+          })
           .ok();
       }
       result = ProcResult::Value(LRESULT(0));

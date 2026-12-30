@@ -445,10 +445,14 @@ impl Window {
     let (tx, rx) = channel::unbounded();
 
     self.thread_executor.execute_in_thread(move || {
+      let covered = !CursorFlags::is_cursor_over(window.hwnd());
       let result = window_state
         .lock()
         .mouse
-        .set_cursor_flags(window.hwnd(), |f| f.set(CursorFlags::HIDDEN, !visible))
+        .set_cursor_flags(window.hwnd(), |f| {
+          f.set(CursorFlags::HIDDEN, !visible);
+          f.set(CursorFlags::COVERED, covered);
+        })
         .map_err(|e| e.to_string());
       let _ = tx.send(result);
     });

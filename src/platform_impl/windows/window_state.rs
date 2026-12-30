@@ -73,6 +73,9 @@ bitflags! {
         /// The cursor is over the non-client area. This can't be derived from the client rect,
         /// since resize borders of undecorated windows can lie inside of it.
         const IN_NON_CLIENT = 1 << 3;
+        /// The cursor isn't over this window or its children, even if it's within the client rect,
+        /// e.g. when another window covers this one. Also set while this window is disabled.
+        const COVERED = 1 << 4;
     }
 }
 bitflags! {
@@ -241,7 +244,8 @@ impl MouseProperties {
     Ok(())
   }
 
-  pub fn refresh_cursor_visibility(&self, window: HWND) {
+  pub fn refresh_cursor_visibility(&mut self, window: HWND, covered: bool) {
+    self.cursor_flags.set(CursorFlags::COVERED, covered);
     self.cursor_flags.refresh_visibility(window);
   }
 }
@@ -559,7 +563,7 @@ impl CursorFlags {
         self.contains(CursorFlags::IN_WINDOW)
       }
     };
-    if cursor_in_client && !self.contains(CursorFlags::IN_NON_CLIENT) {
+    if cursor_in_client && !self.intersects(CursorFlags::IN_NON_CLIENT | CursorFlags::COVERED) {
       util::set_cursor_hidden(self.contains(CursorFlags::HIDDEN));
     } else {
       util::set_cursor_hidden(false);
