@@ -1369,11 +1369,27 @@ impl Window {
   #[inline]
   /// Returns the monitor that contains the given point.
   ///
+  /// For an explicit coordinate unit, use [`Self::monitor_from_position`].
+  ///
   /// ## Platform-specific:
   ///
+  /// - **Windows:** Takes physical pixels.
+  /// - **macOS / GTK:** Takes logical coordinates.
   /// - **Android / iOS:** Unsupported.
   pub fn monitor_from_point(&self, x: f64, y: f64) -> Option<MonitorHandle> {
     self.window.monitor_from_point(x, y)
+  }
+
+  /// Looks up a monitor using a physical or logical desktop position.
+  ///
+  /// See [`EventLoopWindowTarget::monitor_from_position`] for coordinate units and platform support.
+  #[inline]
+  pub fn monitor_from_position<P: Into<Position>>(&self, position: P) -> Option<MonitorHandle> {
+    MonitorHandle::from_position(
+      position.into(),
+      |x, y| self.monitor_from_point(x, y),
+      || self.available_monitors(),
+    )
   }
 
   /// Returns the list of all the monitors available on the system.

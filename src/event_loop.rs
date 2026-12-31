@@ -16,7 +16,7 @@
 use std::{error, fmt, marker::PhantomData, ops::Deref, time::Instant};
 
 use crate::{
-  dpi::PhysicalPosition,
+  dpi::{PhysicalPosition, Position},
   error::ExternalError,
   event::Event,
   monitor::MonitorHandle,
@@ -260,8 +260,12 @@ impl<T> EventLoopWindowTarget<T> {
 
   /// Returns the monitor that contains the given point.
   ///
+  /// For an explicit coordinate unit, use [`Self::monitor_from_position`].
+  ///
   /// ## Platform-specific:
   ///
+  /// - **Windows:** Takes physical pixels.
+  /// - **macOS / GTK:** Takes logical coordinates.
   /// - **Android / iOS:** Unsupported.
   #[inline]
   pub fn monitor_from_point(&self, x: f64, y: f64) -> Option<MonitorHandle> {
@@ -269,6 +273,35 @@ impl<T> EventLoopWindowTarget<T> {
       .p
       .monitor_from_point(x, y)
       .map(|inner| MonitorHandle { inner })
+  }
+
+  /// Looks up a monitor using a physical or logical desktop position.
+  ///
+  /// Pass a [`PhysicalPosition`] for pixels or a [`LogicalPosition`](crate::dpi::LogicalPosition)
+  /// for logical coordinates. [`Position`] rounds physical coordinates to integer pixels.
+  /// Coordinates in the platform's native units go directly to [`Self::monitor_from_point`].
+  /// Otherwise, the lookup accounts for each monitor's scale factor.
+  /// If multiple monitors match, which one is returned is unspecified.
+  ///
+  /// ```no_run
+  /// use tao::{dpi::{LogicalPosition, PhysicalPosition}, event_loop::EventLoop, window::Window};
+  ///
+  /// let event_loop = EventLoop::new();
+  /// let window = Window::new(&event_loop).unwrap();
+  /// let at_pixel = event_loop.monitor_from_position(PhysicalPosition::new(1470, 954));
+  /// let at_point = window.monitor_from_position(LogicalPosition::new(735.0, 477.0));
+  /// ```
+  ///
+  /// ## Platform-specific
+  ///
+  /// - **Android / iOS:** Unsupported, returns `None`.
+  #[inline]
+  pub fn monitor_from_position<P: Into<Position>>(&self, position: P) -> Option<MonitorHandle> {
+    MonitorHandle::from_position(
+      position.into(),
+      |x, y| self.monitor_from_point(x, y),
+      || self.available_monitors(),
+    )
   }
 
   /// Change [`DeviceEvent`] filter mode.

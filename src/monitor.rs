@@ -14,7 +14,7 @@
 //! [loop_get]: crate::event_loop::EventLoopWindowTarget::available_monitors
 //! [window_get]: crate::window::Window::available_monitors
 use crate::{
-  dpi::{PhysicalPosition, PhysicalSize},
+  dpi::{PhysicalPosition, PhysicalSize, Position},
   platform_impl,
 };
 
@@ -119,6 +119,31 @@ pub struct MonitorHandle {
 }
 
 impl MonitorHandle {
+  pub(crate) fn from_position<I: Iterator<Item = Self>>(
+    position: Position,
+    from_point: impl FnOnce(f64, f64) -> Option<Self>,
+    available_monitors: impl FnOnce() -> I,
+  ) -> Option<Self> {
+    // Avoid enumerating screens on unsupported platforms (main-thread only on iOS).
+    if cfg!(any(target_os = "android", target_os = "ios")) {
+      return None;
+    }
+
+    match position {
+      Position::Physical(p) if cfg!(target_os = "windows") => {
+        return from_point(f64::from(p.x), f64::from(p.y));
+      }
+      Position::Logical(p) if !cfg!(target_os = "windows") => return from_point(p.x, p.y),
+      _ => {}
+    }
+
+    available_monitors().find(|monitor| {
+      contains_position(position, monitor.position(), monitor.size(), || {
+        monitor.scale_factor()
+      })
+    })
+  }
+
   /// Returns a human-readable name of the monitor.
   ///
   /// Returns `None` if the monitor doesn't exist anymore.
@@ -159,5 +184,83 @@ impl MonitorHandle {
   #[inline]
   pub fn video_modes(&self) -> impl Iterator<Item = VideoMode> {
     self.inner.video_modes()
+  }
+}
+
+fn contains_position(
+  position: Position,
+  origin: PhysicalPosition<i32>,
+  size: PhysicalSize<u32>,
+  scale_factor: impl FnOnce() -> f64,
+) -> bool {
+  // Monitor bounds are already in physical pixels.
+  let point: PhysicalPosition<f64> = match position {
+    Position::Physical(p) => p.cast(),
+    Position::Logical(p) => p.to_physical(scale_factor()),
+  };
+  let x = point.x - f64::from(origin.x);
+  let y = point.y - f64::from(origin.y);
+  (0.0..f64::from(size.width)).contains(&x) && (0.0..f64::from(size.height)).contains(&y)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::dpi::LogicalPosition;
+
+  #[test]
+  fn physical_pixels_and_logical_points_at_double_scale() {
+    let contains = |position| {
+      contains_position(
+        position,
+        PhysicalPosition::new(0, 0),
+        PhysicalSize::new(2940, 1912),
+        || 2.0,
+      )
+    };
+    assert!(contains(PhysicalPosition::new(1470, 954).into()));
+    assert!(contains(LogicalPosition::new(735.0, 477.0).into()));
+    assert!(!contains(LogicalPosition::new(1470.0, 300.0).into()));
+    assert!(!contains(PhysicalPosition::new(0, 1912).into()));
+    assert!(contains(LogicalPosition::new(1469.9, 955.9).into()));
+    // Position rounds physical input to whole pixels before the lookup.
+    assert!(!contains(PhysicalPosition::new(2939.5, 0.0).into()));
+  }
+
+  #[test]
+  fn logical_positions_respect_negative_origins_and_fractional_scale() {
+    let contains = |x| {
+      contains_position(
+        LogicalPosition::new(x, 0.0).into(),
+        PhysicalPosition::new(-1920, -200),
+        PhysicalSize::new(1920, 1080),
+        || 1.5,
+      )
+    };
+    assert!(!contains(-1280.1));
+    assert!(contains(-1280.0));
+    assert!(contains(-0.1));
+    assert!(!contains(0.0));
+  }
+
+  #[test]
+  #[cfg(not(any(target_os = "android", target_os = "ios")))]
+  fn native_units_use_the_existing_lookup() {
+    let position = if cfg!(target_os = "windows") {
+      PhysicalPosition::new(1470, 300).into()
+    } else {
+      LogicalPosition::new(1470.0, 300.0).into()
+    };
+    let mut received = None;
+    let result = MonitorHandle::from_position(
+      position,
+      |x, y| {
+        received = Some((x, y));
+        None
+      },
+      || -> std::iter::Empty<MonitorHandle> { panic!("unexpected monitor enumeration") },
+    );
+    assert_eq!(received, Some((1470.0, 300.0)));
+    assert!(result.is_none());
   }
 }
