@@ -639,8 +639,6 @@ define_class!(
     fn pressure_change_with_event(&self, event: &NSEvent) {
       trace!("Triggered `pressureChangeWithEvent`");
 
-      mouse_motion(self, event);
-
       let state = self.ivars();
 
       let pressure = event.pressure();
