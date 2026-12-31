@@ -1241,7 +1241,6 @@ impl<T> InitData<'_, T> {
       win.set_content_protection(true);
     }
 
-    win.set_visible(self.attributes.visible);
     win.set_closable(self.attributes.closable);
   }
 }
@@ -1375,6 +1374,7 @@ unsafe fn init<T: 'static>(
 
   let fullscreen = attributes.fullscreen.clone();
   let maximized = attributes.maximized;
+  let visible = attributes.visible;
   let focused = attributes.focused;
   let menu = pl_attribs.menu;
 
@@ -1418,10 +1418,18 @@ unsafe fn init<T: 'static>(
   // This is because if the size is changed in WM_CREATE, the restored size will be stored in that
   // size.
   if fullscreen.is_some() {
+    // We want to set the window visible before fullscreen so it shows the launching animation
+    window.set_visible(visible);
+
     window.set_fullscreen(fullscreen);
     force_window_active(window.hwnd());
-  } else if maximized {
-    window.set_maximized(true);
+  } else {
+    if maximized {
+      window.set_maximized(true);
+    }
+
+    // We want to set the window visible after maximized so it shows the launching animation
+    window.set_visible(visible);
   }
 
   if !focused {
