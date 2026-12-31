@@ -84,9 +84,7 @@ define_class!(
     fn application_open_urls(&self, _: &NSApplication, urls: &NSArray<NSURL>) {
       trace!("Trigger `application:openURLs:`");
 
-      let urls = (0..urls.count())
-          .flat_map(|i| url::Url::parse(&urls.objectAtIndex(i).absoluteString().unwrap().to_string()))
-          .collect::<Vec<_>>();
+      let urls = parse_open_urls(urls);
       trace!("Get `application:openURLs:` URLs: {urls:?}");
       AppState::open_urls(urls);
       trace!("Completed `application:openURLs:`");
@@ -166,3 +164,81 @@ define_class!(
     }
   }
 );
+
+fn parse_open_urls(urls: &NSArray<NSURL>) -> Vec<url::Url> {
+  urls
+    .iter()
+    .filter_map(|url| {
+      url
+        .absoluteString()
+        .and_then(|s| url::Url::parse(&s.to_string()).ok())
+    })
+    .collect()
+}
+
+#[cfg(all(test, not(miri)))]
+mod tests {
+  use super::*;
+  use objc2::AnyThread;
+  use objc2_foundation::ns_string;
+
+  define_class!(
+    #[unsafe(super(NSURL, NSObject))]
+    #[name = "TaoTestNilAbsoluteStringURL"]
+    struct NilAbsoluteStringUrl;
+
+    impl NilAbsoluteStringUrl {
+      #[unsafe(method(absoluteString))]
+      fn absolute_string(&self) -> *mut NSString {
+        std::ptr::null_mut()
+      }
+    }
+  );
+
+  fn nil_absolute_string_url() -> Retained<NSURL> {
+    let url: Option<Retained<NilAbsoluteStringUrl>> = unsafe {
+      msg_send![NilAbsoluteStringUrl::alloc(), initWithString: ns_string!("https://tauri.app/")]
+    };
+    let url: Retained<NSURL> = Retained::into_super(url.unwrap());
+    assert!(url.absoluteString().is_none());
+    url
+  }
+
+  #[test]
+  fn parse_open_urls_skips_nil_absolute_string() {
+    let nil_url = nil_absolute_string_url();
+
+    let urls = NSArray::from_retained_slice(&[nil_url]);
+    assert!(parse_open_urls(&urls).is_empty());
+  }
+
+  #[test]
+  fn parse_open_urls_preserves_valid_urls_around_nil() {
+    let https_url = NSURL::URLWithString(ns_string!("https://tauri.app/docs")).unwrap();
+    let nil_url = nil_absolute_string_url();
+    let custom_url = NSURL::URLWithString(ns_string!("myapp://open/item?id=1")).unwrap();
+
+    let urls = NSArray::from_retained_slice(&[https_url, nil_url, custom_url]);
+    let parsed = parse_open_urls(&urls);
+
+    assert_eq!(
+      parsed,
+      vec![
+        url::Url::parse("https://tauri.app/docs").unwrap(),
+        url::Url::parse("myapp://open/item?id=1").unwrap(),
+      ]
+    );
+  }
+
+  #[test]
+  fn parse_open_urls_skips_unparseable_url_string() {
+    let relative_url = NSURL::URLWithString(ns_string!("relative/path")).unwrap();
+    assert!(relative_url.absoluteString().is_some());
+    let valid_url = NSURL::URLWithString(ns_string!("https://tauri.app/")).unwrap();
+
+    let urls = NSArray::from_retained_slice(&[relative_url, valid_url]);
+    let parsed = parse_open_urls(&urls);
+
+    assert_eq!(parsed, vec![url::Url::parse("https://tauri.app/").unwrap()]);
+  }
+}
