@@ -19,7 +19,7 @@ use crossbeam_channel as channel;
 use windows::{
   core::PCWSTR,
   Win32::{
-    Foundation::{self as win32f, HINSTANCE, HWND, LPARAM, POINT, POINTS, RECT, WPARAM},
+    Foundation::{self as win32f, HINSTANCE, HWND, LPARAM, POINT, RECT, WPARAM},
     Graphics::{
       Dwm::{DwmEnableBlurBehindWindow, DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND},
       Gdi::*,
@@ -501,22 +501,19 @@ impl Window {
         let _ = unsafe { GetCursorPos(&mut pos) };
         pos
       };
-      let points = POINTS {
-        x: points.x as i16,
-        y: points.y as i16,
-      };
+      // `WM_NCLBUTTONDOWN` expects signed 16-bit screen coordinates packed into `lParam`.
+      let position = util::MAKELPARAM(points.x as i16, points.y as i16);
 
       // ReleaseCapture needs to execute on the main thread
       let _ = unsafe { ReleaseCapture() };
 
-      let _ = unsafe {
-        PostMessageW(
-          Some(window.hwnd()),
-          WM_NCLBUTTONDOWN,
-          wparam,
-          LPARAM(&points as *const _ as _),
-        )
-      };
+      if let Err(err) =
+        unsafe { PostMessageW(Some(window.hwnd()), WM_NCLBUTTONDOWN, wparam, position) }
+      {
+        // Without the message, `WM_NCLBUTTONDOWN` will never clear `dragging`.
+        warn!("Failed to post WM_NCLBUTTONDOWN to start dragging: {err}");
+        window_state.lock().dragging = false;
+      }
     });
 
     Ok(())
@@ -1623,5 +1620,125 @@ mod tests {
     assert_eq!(physical, PhysicalPosition::new(1920, 0));
     assert_eq!(external_distance, 0.0);
     assert!(external_distance < primary_distance);
+  }
+
+  #[test]
+  fn makelparam_roundtrips_signed_screen_coordinates() {
+    for (x, y) in [
+      (0i16, 0i16),
+      (1920, 1080),
+      (-1920, -1080),
+      (-1, 500),
+      (i16::MIN, i16::MAX),
+    ] {
+      let lparam = util::MAKELPARAM(x, y);
+      assert_eq!(util::GET_X_LPARAM(lparam), x);
+      assert_eq!(util::GET_Y_LPARAM(lparam), y);
+    }
+  }
+
+  #[test]
+  #[cfg(not(miri))]
+  fn drag_window_does_not_get_stuck_when_no_move_loop_starts() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::time::{Duration, Instant};
+
+    use crate::{
+      event::Event,
+      event_loop::{ControlFlow, EventLoopBuilder},
+      platform::{run_return::EventLoopExtRunReturn, windows::EventLoopBuilderExtWindows},
+      window::WindowBuilder,
+    };
+
+    let nclbuttondown_lparams: Rc<RefCell<Vec<LPARAM>>> = Rc::new(RefCell::new(Vec::new()));
+    let captured = Rc::clone(&nclbuttondown_lparams);
+
+    let mut builder = EventLoopBuilder::<()>::new();
+    builder.with_any_thread(true).with_msg_hook(move |msg_ptr| {
+      let msg = unsafe { &*(msg_ptr as *const MSG) };
+      if msg.message == WM_NCLBUTTONDOWN {
+        captured.borrow_mut().push(msg.lParam);
+      }
+      false
+    });
+    let mut event_loop = builder.build();
+
+    let window = WindowBuilder::new()
+      .with_decorations(false)
+      .with_visible(false)
+      .build(&event_loop)
+      .unwrap();
+
+    let mut pump_until = |expected_count: usize| {
+      let deadline = Instant::now() + Duration::from_secs(2);
+      let mut saw_message = false;
+      event_loop.run_return(|event, _, control_flow| {
+        *control_flow = ControlFlow::Poll;
+        if nclbuttondown_lparams.borrow().len() >= expected_count {
+          saw_message = true;
+        }
+        if (matches!(event, Event::MainEventsCleared) && saw_message) || Instant::now() >= deadline
+        {
+          *control_flow = ControlFlow::Exit;
+        }
+      });
+      saw_message
+    };
+
+    // 1. Calling `drag_window` with no mouse button held posts `WM_NCLBUTTONDOWN`,
+    //    which returns from `DefWindowProcW` without firing `WM_EXITSIZEMOVE`.
+    window.drag_window().unwrap();
+    assert!(
+      pump_until(1),
+      "first drag_window() did not dispatch WM_NCLBUTTONDOWN"
+    );
+    assert!(
+      !window.window.window_state.lock().dragging,
+      "dragging flag remained stuck true after WM_NCLBUTTONDOWN without a move loop"
+    );
+
+    // 2. A subsequent `drag_window` call must not be silently dropped.
+    window.drag_window().unwrap();
+    assert!(
+      pump_until(2),
+      "second drag_window() was silently ignored because dragging remained stuck"
+    );
+    assert!(
+      !window.window.window_state.lock().dragging,
+      "dragging flag remained stuck true after second WM_NCLBUTTONDOWN"
+    );
+
+    // 3. `drag_resize_window` on a maximized window is declined by Windows without
+    //    firing `WM_EXITSIZEMOVE`; it must also reset `dragging`.
+    window.set_maximized(true);
+    window.drag_resize_window(ResizeDirection::East).unwrap();
+    assert!(
+      pump_until(3),
+      "drag_resize_window() on maximized window did not dispatch WM_NCLBUTTONDOWN"
+    );
+    assert!(
+      !window.window.window_state.lock().dragging,
+      "dragging flag remained stuck true after drag_resize_window on a maximized window"
+    );
+
+    // 4. After restoring, dragging must still work (not silently ignored).
+    window.set_maximized(false);
+    window.drag_window().unwrap();
+    assert!(
+      pump_until(4),
+      "drag_window() after maximized resize was silently ignored"
+    );
+    assert!(!window.window.window_state.lock().dragging);
+
+    // Verify every `WM_NCLBUTTONDOWN` carried packed 16-bit coordinates rather
+    // than a stack pointer address.
+    for &lparam in nclbuttondown_lparams.borrow().iter() {
+      assert_eq!(
+        lparam,
+        util::MAKELPARAM(util::GET_X_LPARAM(lparam), util::GET_Y_LPARAM(lparam)),
+        "WM_NCLBUTTONDOWN lParam was not packed coordinates: {lparam:?}"
+      );
+    }
   }
 }

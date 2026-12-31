@@ -992,6 +992,12 @@ unsafe fn public_window_callback_inner<T: 'static>(
         window_id: RootWindowId(WindowId(window.0 as _)),
         event: DecorationsClick,
       });
+
+      // The modal move/size loop runs inside `DefWindowProcW`, so the drag has
+      // ended (or never started) once it returns. Do not hold the lock across
+      // the call because the loop re-enters this window procedure.
+      result = ProcResult::Value(DefWindowProcW(window, msg, wparam, lparam));
+      userdata.window_state.lock().dragging = false;
     }
 
     win32wm::WM_CLOSE => {
