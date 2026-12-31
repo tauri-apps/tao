@@ -466,7 +466,17 @@ impl AppState {
         // https://developer.apple.com/library/archive/qa/qa1561/_index.html
         // it is not possible to quit an iOS app gracefully and programmatically
         warn!("`ControlFlow::Exit` ignored on iOS");
-        self.control_flow = old
+        self.control_flow = old;
+        self.set_state(match old {
+          ControlFlow::Poll => AppStateImpl::PollFinished {
+            waiting_event_handler,
+          },
+          ControlFlow::Wait | ControlFlow::WaitUntil(_) => AppStateImpl::Waiting {
+            waiting_event_handler,
+            start: Instant::now(),
+          },
+          ControlFlow::ExitWithCode(_) => bug!("unexpected `ControlFlow` `Exit`"),
+        });
       }
     }
   }
@@ -1170,4 +1180,143 @@ pub fn os_capabilities() -> OSCapabilities {
     version.into()
   });
   OS_CAPABILITIES.clone()
+}
+
+#[cfg(all(test, not(miri)))]
+mod tests {
+  use std::{cell::Cell, rc::Rc, time::Duration};
+
+  use super::*;
+  use crate::platform_impl::platform::event_loop::Never;
+
+  #[derive(Debug)]
+  struct DummyEventHandler {
+    dropped: Rc<Cell<bool>>,
+  }
+
+  impl Drop for DummyEventHandler {
+    fn drop(&mut self) {
+      self.dropped.set(true);
+    }
+  }
+
+  impl EventHandler for DummyEventHandler {
+    fn handle_nonuser_event(&mut self, _event: Event<'_, Never>, _control_flow: &mut ControlFlow) {}
+    fn handle_user_events(&mut self, _control_flow: &mut ControlFlow) {}
+  }
+
+  fn test_app_state(
+    active_control_flow: ControlFlow,
+    requested_control_flow: ControlFlow,
+    dropped: Rc<Cell<bool>>,
+  ) -> AppState {
+    let waker = EventLoopWaker::new(unsafe { CFRunLoopGetMain() });
+    AppState {
+      app_state: Some(AppStateImpl::ProcessingRedraws {
+        event_handler: Box::new(DummyEventHandler { dropped }),
+        active_control_flow,
+      }),
+      control_flow: requested_control_flow,
+      waker,
+      windows_for_next_scenes: Vec::new(),
+      scene_less_windows: Vec::new(),
+      did_first_scene_connect: false,
+      is_app_ready: true,
+    }
+  }
+
+  #[test]
+  fn events_cleared_exit_from_poll_restores_state() {
+    let dropped = Rc::new(Cell::new(false));
+    let mut state = test_app_state(ControlFlow::Poll, ControlFlow::Exit, Rc::clone(&dropped));
+
+    state.events_cleared_transition();
+
+    assert!(!dropped.get());
+    assert_eq!(state.control_flow, ControlFlow::Poll);
+    assert!(matches!(
+      state.app_state,
+      Some(AppStateImpl::PollFinished { .. })
+    ));
+
+    let wakeup = state.wakeup_transition();
+    assert!(wakeup.is_some());
+    assert!(matches!(
+      state.state(),
+      AppStateImpl::ProcessingEvents {
+        active_control_flow: ControlFlow::Poll,
+        ..
+      }
+    ));
+    assert!(state.main_events_cleared_transition().is_empty());
+    state.events_cleared_transition();
+    assert!(matches!(
+      state.app_state,
+      Some(AppStateImpl::PollFinished { .. })
+    ));
+
+    drop(state);
+    assert!(dropped.get());
+  }
+
+  #[test]
+  fn events_cleared_exit_from_wait_restores_state() {
+    let dropped = Rc::new(Cell::new(false));
+    let mut state = test_app_state(ControlFlow::Wait, ControlFlow::Exit, Rc::clone(&dropped));
+
+    state.events_cleared_transition();
+
+    assert!(!dropped.get());
+    assert_eq!(state.control_flow, ControlFlow::Wait);
+    assert!(matches!(
+      state.app_state,
+      Some(AppStateImpl::Waiting { .. })
+    ));
+
+    let wakeup = state.wakeup_transition();
+    assert!(wakeup.is_some());
+    assert!(matches!(
+      state.state(),
+      AppStateImpl::ProcessingEvents {
+        active_control_flow: ControlFlow::Wait,
+        ..
+      }
+    ));
+
+    drop(state);
+    assert!(dropped.get());
+  }
+
+  #[test]
+  fn events_cleared_exit_from_wait_until_restores_state() {
+    let dropped = Rc::new(Cell::new(false));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut state = test_app_state(
+      ControlFlow::WaitUntil(deadline),
+      ControlFlow::ExitWithCode(1),
+      Rc::clone(&dropped),
+    );
+
+    state.events_cleared_transition();
+
+    assert!(!dropped.get());
+    assert_eq!(state.control_flow, ControlFlow::WaitUntil(deadline));
+    assert!(matches!(
+      state.app_state,
+      Some(AppStateImpl::Waiting { .. })
+    ));
+
+    let wakeup = state.wakeup_transition();
+    assert!(wakeup.is_some());
+    assert!(matches!(
+      state.state(),
+      AppStateImpl::ProcessingEvents {
+        active_control_flow: ControlFlow::WaitUntil(d),
+        ..
+      } if *d == deadline
+    ));
+
+    drop(state);
+    assert!(dropped.get());
+  }
 }
