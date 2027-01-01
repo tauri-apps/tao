@@ -15,6 +15,10 @@ pub fn spawn(device_tx: async_channel::Sender<DeviceEvent>) {
     let xlib = xlib::Xlib::open().unwrap();
     let xinput2 = xinput2::XInput2::open().unwrap();
     let display = (xlib.XOpenDisplay)(ptr::null());
+    if display.is_null() {
+      log::warn!("Failed to open X11 display; closing device event thread");
+      return;
+    }
     let root = (xlib.XDefaultRootWindow)(display);
     // TODO Add more device event mask
     let mask = xinput2::XI_RawKeyPressMask | xinput2::XI_RawKeyReleaseMask;
