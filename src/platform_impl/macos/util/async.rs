@@ -29,23 +29,9 @@ impl<T> Deref for MainThreadSafe<T> {
 
 // `toggleFullScreen` is thread-safe, but our additional logic to account for
 // window styles isn't.
-pub unsafe fn toggle_full_screen_async(
-  window_delegate: Retained<WindowDelegate>,
-  not_fullscreen: bool,
-) {
+pub unsafe fn toggle_full_screen_async(window_delegate: Retained<WindowDelegate>) {
   let window_delegate = MainThreadSafe(window_delegate);
   DispatchQueue::main().exec_async(move || {
-    // `toggleFullScreen` doesn't work if the `StyleMask` is none, so we
-    // set a normal style temporarily. The previous state will be
-    // restored in `WindowDelegate::window_did_exit_fullscreen`.
-    if not_fullscreen {
-      let curr_mask = window_delegate.window().styleMask();
-      let required = NSWindowStyleMask::Titled | NSWindowStyleMask::Resizable;
-      if !curr_mask.contains(required) {
-        window_delegate.set_style_mask(required);
-        window_delegate.ivars().saved_style.set(Some(curr_mask));
-      }
-    }
     // Window level must be restored from `CGShieldingWindowLevel()
     // + 1` back to normal in order for `toggleFullScreen` to do
     // anything
