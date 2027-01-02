@@ -10,10 +10,11 @@ use objc2::{
   encode::{Encode, Encoding},
   runtime::{AnyObject, Bool},
 };
+use objc2_ui_kit::UIStatusBarStyle;
 
 use crate::{
   dpi::LogicalSize,
-  platform::ios::{Idiom, ScreenEdge, ValidOrientations},
+  platform::ios::{Idiom, ScreenEdge, StatusBarStyle, ValidOrientations},
 };
 
 pub type id = *mut AnyObject;
@@ -275,6 +276,16 @@ impl Into<ScreenEdge> for UIRectEdge {
   fn into(self) -> ScreenEdge {
     let bits: u8 = self.0.try_into().expect("invalid `UIRectEdge`");
     ScreenEdge::from_bits(bits).expect("invalid `ScreenEdge`")
+  }
+}
+
+impl From<StatusBarStyle> for UIStatusBarStyle {
+  fn from(status_bar_style: StatusBarStyle) -> UIStatusBarStyle {
+    match status_bar_style {
+      StatusBarStyle::Default => UIStatusBarStyle::Default,
+      StatusBarStyle::LightContent => UIStatusBarStyle::LightContent,
+      StatusBarStyle::DarkContent => UIStatusBarStyle::DarkContent,
+    }
   }
 }
 

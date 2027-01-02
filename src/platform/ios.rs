@@ -100,6 +100,17 @@ pub trait WindowExtIOS {
   /// [`-[UIViewController setNeedsStatusBarAppearanceUpdate]`](https://developer.apple.com/documentation/uikit/uiviewcontroller/1621354-setneedsstatusbarappearanceupdat?language=objc).
   fn set_prefers_status_bar_hidden(&self, hidden: bool);
 
+  /// Sets the preferred status bar style for the [`Window`].
+  ///
+  /// The default is the style set on the [`WindowBuilder`], see
+  /// [`WindowBuilderExtIOS::with_preferred_status_bar_style`].
+  ///
+  /// This changes the value returned by
+  /// [`-[UIViewController preferredStatusBarStyle]`](https://developer.apple.com/documentation/uikit/uiviewcontroller/1621416-preferredstatusbarstyle?language=objc),
+  /// and then calls
+  /// [`-[UIViewController setNeedsStatusBarAppearanceUpdate]`](https://developer.apple.com/documentation/uikit/uiviewcontroller/1621354-setneedsstatusbarappearanceupdat?language=objc).
+  fn set_preferred_status_bar_style(&self, status_bar_style: StatusBarStyle);
+
   /// Sets the badge count on iOS launcher. 0 hides the count
   fn set_badge_count(&self, count: i32);
 
@@ -148,6 +159,11 @@ impl WindowExtIOS for Window {
   #[inline]
   fn set_prefers_status_bar_hidden(&self, hidden: bool) {
     self.window.set_prefers_status_bar_hidden(hidden)
+  }
+
+  #[inline]
+  fn set_preferred_status_bar_style(&self, status_bar_style: StatusBarStyle) {
+    self.window.set_preferred_status_bar_style(status_bar_style)
   }
 
   #[inline]
@@ -228,6 +244,18 @@ pub trait WindowBuilderExtIOS {
   /// [`-[UIViewController prefersStatusBarHidden]`](https://developer.apple.com/documentation/uikit/uiviewcontroller/1621440-prefersstatusbarhidden?language=objc).
   fn with_prefers_status_bar_hidden(self, hidden: bool) -> WindowBuilder;
 
+  /// Sets the preferred status bar style for the [`Window`].
+  ///
+  /// The default is the value of [`UIStatusBarStyle`] in the app's `Info.plist`
+  /// (`UIStatusBarStyleLightContent` or `UIStatusBarStyleDarkContent`), or
+  /// [`StatusBarStyle::Default`] if it is missing or has any other value.
+  ///
+  /// This sets the initial value returned by
+  /// [`-[UIViewController preferredStatusBarStyle]`](https://developer.apple.com/documentation/uikit/uiviewcontroller/1621416-preferredstatusbarstyle?language=objc).
+  ///
+  /// [`UIStatusBarStyle`]: https://developer.apple.com/documentation/bundleresources/information-property-list/uistatusbarstyle
+  fn with_preferred_status_bar_style(self, status_bar_style: StatusBarStyle) -> WindowBuilder;
+
   /// Sets the identifier of the UIScene that is requesting the creation of this new scene,
   /// establishing a relationship between the two scenes.
   ///
@@ -274,6 +302,12 @@ impl WindowBuilderExtIOS for WindowBuilder {
   #[inline]
   fn with_prefers_status_bar_hidden(mut self, hidden: bool) -> WindowBuilder {
     self.platform_specific.prefers_status_bar_hidden = hidden;
+    self
+  }
+
+  #[inline]
+  fn with_preferred_status_bar_style(mut self, status_bar_style: StatusBarStyle) -> WindowBuilder {
+    self.platform_specific.preferred_status_bar_style = Some(status_bar_style);
     self
   }
 
@@ -330,6 +364,22 @@ impl Default for ValidOrientations {
   fn default() -> ValidOrientations {
     ValidOrientations::LandscapeAndPortrait
   }
+}
+
+/// The [style] of the status bar.
+///
+/// [style]: https://developer.apple.com/documentation/uikit/uistatusbarstyle?language=objc
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StatusBarStyle {
+  /// Chosen by the system.
+  #[default]
+  Default,
+
+  /// Light content, intended for use on dark backgrounds.
+  LightContent,
+
+  /// Dark content, intended for use on light backgrounds.
+  DarkContent,
 }
 
 /// The device [idiom].
