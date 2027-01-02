@@ -13,7 +13,8 @@ use objc2::{
   MainThreadMarker,
 };
 use objc2_ui_kit::{
-  UIApplication, UISceneActivationState, UISceneSessionActivationRequest, UIWindow,
+  UIApplication, UISceneActivationState, UISceneSessionActivationRequest, UIStatusBarStyle,
+  UIWindow,
 };
 
 use crate::{
@@ -22,7 +23,9 @@ use crate::{
   event::{Event, WindowEvent},
   icon::Icon,
   monitor::MonitorHandle as RootMonitorHandle,
-  platform::ios::{operating_system_version, MonitorHandleExtIOS, ScreenEdge, ValidOrientations},
+  platform::ios::{
+    operating_system_version, MonitorHandleExtIOS, ScreenEdge, StatusBarStyle, ValidOrientations,
+  },
   platform_impl::platform::{
     app_state,
     event_loop::{self, EventProxy, EventWrapper},
@@ -721,6 +724,16 @@ impl Inner {
       ];
     }
   }
+
+  pub fn set_preferred_status_bar_style(&self, status_bar_style: StatusBarStyle) {
+    let status_bar_style: UIStatusBarStyle = status_bar_style.into();
+    unsafe {
+      let () = msg_send![
+        self.view_controller,
+        setPreferredStatusBarStyle: status_bar_style
+      ];
+    }
+  }
 }
 
 impl Inner {
@@ -852,6 +865,8 @@ pub struct PlatformSpecificWindowBuilderAttributes {
   pub valid_orientations: ValidOrientations,
   pub prefers_home_indicator_hidden: bool,
   pub prefers_status_bar_hidden: bool,
+  // `None` uses the style from the Info.plist
+  pub preferred_status_bar_style: Option<StatusBarStyle>,
   pub preferred_screen_edges_deferring_system_gestures: ScreenEdge,
   pub requesting_scene_identifier: Option<String>,
 }
@@ -864,6 +879,7 @@ impl Default for PlatformSpecificWindowBuilderAttributes {
       valid_orientations: Default::default(),
       prefers_home_indicator_hidden: false,
       prefers_status_bar_hidden: false,
+      preferred_status_bar_style: None,
       preferred_screen_edges_deferring_system_gestures: Default::default(),
       requesting_scene_identifier: None,
     }

@@ -12,15 +12,16 @@ use objc2::{
   runtime::{AnyClass as Class, AnyObject as Object, ClassBuilder as ClassDecl, Sel},
   ClassType, MainThreadMarker,
 };
+use objc2_foundation::{NSBundle, NSString};
 use objc2_ui_kit::{
   UIApplication, UISceneActivationRequestOptions, UISceneConfiguration, UISceneSession,
-  UISceneSessionActivationRequest,
+  UISceneSessionActivationRequest, UIStatusBarStyle,
 };
 
 use crate::{
   dpi::PhysicalPosition,
   event::{DeviceId as RootDeviceId, Event, Force, Touch, TouchPhase, WindowEvent},
-  platform::ios::{operating_system_version, MonitorHandleExtIOS},
+  platform::ios::{operating_system_version, MonitorHandleExtIOS, StatusBarStyle},
   platform_impl::platform::{
     app_state::{self, OSCapabilities},
     event_loop::{self, EventProxy, EventWrapper},
@@ -366,6 +367,16 @@ unsafe fn get_view_controller_class() -> &'static Class {
     }
     add_property! {
         decl,
+        preferred_status_bar_style: UIStatusBarStyle,
+        setPreferredStatusBarStyle: |object| {
+            unsafe {
+                let () = msg_send![object, setNeedsStatusBarAppearanceUpdate];
+            }
+        },
+        preferredStatusBarStyle,
+    }
+    add_property! {
+        decl,
         prefers_home_indicator_auto_hidden: BOOL,
         setPrefersHomeIndicatorAutoHidden:
             os_capabilities.home_indicator_hidden,
@@ -470,6 +481,29 @@ pub unsafe fn create_view(
   view
 }
 
+// the style to use when the app did not set one on the window builder
+//
+// UIKit only applies `UIStatusBarStyle` by itself while the app launches, or when the app opted
+// out of view controller-based status bar appearance
+// https://developer.apple.com/documentation/bundleresources/information-property-list/uistatusbarstyle
+fn status_bar_style_from_info_plist() -> StatusBarStyle {
+  let key = NSString::from_str("UIStatusBarStyle");
+  NSBundle::mainBundle()
+    .infoDictionary()
+    .and_then(|info| info.objectForKey(&key))
+    .and_then(|value| value.downcast::<NSString>().ok())
+    .map(|value| parse_status_bar_style(&value.to_string()))
+    .unwrap_or_default()
+}
+
+fn parse_status_bar_style(value: &str) -> StatusBarStyle {
+  match value {
+    "UIStatusBarStyleLightContent" => StatusBarStyle::LightContent,
+    "UIStatusBarStyleDarkContent" => StatusBarStyle::DarkContent,
+    _ => StatusBarStyle::Default,
+  }
+}
+
 // requires main thread
 pub unsafe fn create_view_controller(
   _window_attributes: &WindowAttributes,
@@ -493,6 +527,10 @@ pub unsafe fn create_view_controller(
   } else {
     NO
   };
+  let status_bar_style: UIStatusBarStyle = platform_attributes
+    .preferred_status_bar_style
+    .unwrap_or_else(status_bar_style_from_info_plist)
+    .into();
   let idiom = event_loop::get_idiom();
   let supported_orientations = UIInterfaceOrientationMask::from_valid_orientations_idiom(
     platform_attributes.valid_orientations,
@@ -509,6 +547,10 @@ pub unsafe fn create_view_controller(
   let () = msg_send![
     view_controller,
     setPrefersStatusBarHidden: status_bar_hidden
+  ];
+  let () = msg_send![
+    view_controller,
+    setPreferredStatusBarStyle: status_bar_style
   ];
   let () = msg_send![
     view_controller,
@@ -801,5 +843,24 @@ pub fn create_delegate_class() {
     );
 
     decl.register();
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn parses_info_plist_status_bar_style() {
+    for (value, expected) in [
+      ("UIStatusBarStyleLightContent", StatusBarStyle::LightContent),
+      ("UIStatusBarStyleDarkContent", StatusBarStyle::DarkContent),
+      ("UIStatusBarStyleDefault", StatusBarStyle::Default),
+      ("", StatusBarStyle::Default),
+      ("LightContent", StatusBarStyle::Default),
+      ("unknown", StatusBarStyle::Default),
+    ] {
+      assert_eq!(parse_status_bar_style(value), expected, "{value:?}");
+    }
   }
 }
