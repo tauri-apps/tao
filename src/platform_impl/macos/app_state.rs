@@ -379,11 +379,12 @@ impl AppState {
     HANDLER.events().push_back(wrapper);
   }
 
-  pub fn queue_events(mut wrappers: VecDeque<EventWrapper>) {
-    if !util::is_main_thread() {
-      panic!("Events queued from different thread: {:#?}", wrappers);
-    }
-    HANDLER.events().append(&mut wrappers);
+  pub(super) fn queue_events(wrappers: impl Iterator<Item = EventWrapper>) {
+    assert!(
+      util::is_main_thread(),
+      "Events queued from different thread"
+    );
+    HANDLER.events().extend(wrappers);
   }
 
   pub fn cleared(panic_info: Weak<PanicInfo>) {
