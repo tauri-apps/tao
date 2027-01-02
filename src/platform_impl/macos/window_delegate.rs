@@ -227,6 +227,8 @@ fn create_window(
     let state = WindowState {
       focusable: Cell::new(attrs.focusable),
       maximizable: Cell::new(attrs.maximizable),
+      fullscreen_transition: Cell::new(None),
+      saved_windowed_top_inset: Cell::new(None),
     };
     let ns_window = TaoWindow::alloc(mtm).set_ivars(state);
     let ns_window: Retained<TaoWindow> = msg_send![
@@ -384,6 +386,9 @@ pub(super) struct State {
   // If it is attempted to toggle fullscreen when in_fullscreen_transition is true,
   // Set target_fullscreen and do after fullscreen transition is end.
   target_fullscreen: RefCell<Option<Option<Fullscreen>>>,
+  // Saved when exiting borderless fullscreen so `windowDidFailToExitFullScreen:`
+  // can restore `fullscreen` if macOS aborts the exit transition.
+  previous_fullscreen: RefCell<Option<Fullscreen>>,
   pub(super) maximized: Cell<bool>,
   pub(super) standard_frame: Cell<Option<NSRect>>,
   is_simple_fullscreen: Cell<bool>,
@@ -494,6 +499,7 @@ impl WindowDelegate {
       fullscreen: RefCell::new(None),
       in_fullscreen_transition: Cell::new(false),
       target_fullscreen: RefCell::new(None),
+      previous_fullscreen: RefCell::new(None),
       maximized: Cell::new(maximized),
       standard_frame: Cell::new(None),
       is_simple_fullscreen: Cell::new(false),
@@ -1137,6 +1143,10 @@ impl WindowDelegate {
         util::toggle_full_screen_async(self.retain(), old_fullscreen.is_none());
       },
       (&Some(Fullscreen::Borderless(_)), &None) => unsafe {
+        self
+          .ivars()
+          .previous_fullscreen
+          .replace(old_fullscreen.clone());
         // State is restored by `window_did_exit_fullscreen`
         util::toggle_full_screen_async(self.retain(), old_fullscreen.is_none());
       },
@@ -1739,6 +1749,7 @@ define_class!(
       trace!("Triggered `windowWillEnterFullscreen:`");
 
       let state = self.ivars();
+      state.ns_window.begin_fullscreen_transition(true);
       state.maximized.set(self.is_zoomed());
       let fullscreen = state.fullscreen.borrow().clone();
       match fullscreen {
@@ -1767,6 +1778,7 @@ define_class!(
       trace!("Triggered `windowWillExitFullScreen:`");
 
       let state = self.ivars();
+      state.ns_window.begin_fullscreen_transition(false);
       state.in_fullscreen_transition.set(true);
       trace!("Completed `windowWillExitFullScreen:`");
     }
@@ -1801,6 +1813,7 @@ define_class!(
     fn window_did_enter_fullscreen(&self, _: Option<&AnyObject>) {
       trace!("Triggered `windowDidEnterFullscreen:`");
       let state = self.ivars();
+      state.ns_window.end_fullscreen_transition(false);
       state.initial_fullscreen.set(false);
       state.in_fullscreen_transition.set(false);
       let target_fullscreen = state.target_fullscreen.borrow_mut().take();
@@ -1818,6 +1831,8 @@ define_class!(
     fn window_did_exit_fullscreen(&self, _: Option<&AnyObject>) {
       trace!("Triggered `windowDidExitFullscreen:`");
       let state = self.ivars();
+      state.ns_window.end_fullscreen_transition(true);
+      state.previous_fullscreen.replace(None);
       self.restore_state_from_fullscreen();
 
       state.in_fullscreen_transition.set(false);
@@ -1855,6 +1870,8 @@ define_class!(
     fn window_did_fail_to_enter_fullscreen(&self, _: Option<&AnyObject>) {
       trace!("Triggered `windowDidFailToEnterFullscreen:`");
       let state = self.ivars();
+      state.ns_window.end_fullscreen_transition(true);
+      state.previous_fullscreen.replace(None);
       state.in_fullscreen_transition.set(false);
       state.target_fullscreen.replace(None);
       if state.initial_fullscreen.get() {
@@ -1869,6 +1886,22 @@ define_class!(
         self.restore_state_from_fullscreen();
       }
       trace!("Completed `windowDidFailToEnterFullscreen:`");
+    }
+
+    #[unsafe(method(windowDidFailToExitFullScreen:))]
+    fn window_did_fail_to_exit_fullscreen(&self, _: Option<&AnyObject>) {
+      trace!("Triggered `windowDidFailToExitFullScreen:`");
+      let state = self.ivars();
+      state.ns_window.end_fullscreen_transition(false);
+      state.in_fullscreen_transition.set(false);
+      state.target_fullscreen.replace(None);
+      let previous_fullscreen = state.previous_fullscreen.borrow_mut().take();
+      if state.fullscreen.borrow().is_none() {
+        let restored = previous_fullscreen
+          .or_else(|| Some(Fullscreen::Borderless(self.current_monitor_inner())));
+        state.fullscreen.replace(restored);
+      }
+      trace!("Completed `windowDidFailToExitFullScreen:`");
     }
   }
 
